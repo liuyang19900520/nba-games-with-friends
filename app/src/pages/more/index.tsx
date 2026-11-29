@@ -1,132 +1,131 @@
-import { View, Text } from '@tarojs/components'
-import Taro, { useDidShow } from '@tarojs/taro'
-import { useMemo, useState } from 'react'
-import { api } from '../../lib/api'
-import { t, setLang, getLang } from '../../lib/i18n'
-import { useFetch, useTabPage, go } from '../../lib/hooks'
-import { teamName, headshotOf } from '../../lib/teams'
-import { fullName } from '../../lib/names'
-import { etToday, money } from '../../lib/fmt'
-import { LINEUP_SLOTS, loadLineup, loadCap, loadRule, loadRoom, formatRuleFormula, getPlayerDailyBox, calcPlayerScore } from '../../lib/scoring'
-import { Loader, Img, Section } from '../../components/ui'
+import { View, Text, Input, Switch } from '@tarojs/components'
+import Taro from '@tarojs/taro'
+import { useState } from 'react'
+import { t, setLang } from '../../lib/i18n'
+import { useTabPage } from '../../lib/hooks'
 import BottomNav from '../../components/BottomNav'
 import './index.less'
 
-const TODAY = process.env.TARO_APP_DEFAULT_DATE || etToday()
+const PROFILE_KEY = 'user:profile:v2'
 
-export default function More() {
+function readProfile() {
+  try {
+    return Taro.getStorageSync(PROFILE_KEY) || { nickname: 'NBA 球迷', notifyTipoff: true }
+  } catch (_) {
+    return { nickname: 'NBA 球迷', notifyTipoff: true }
+  }
+}
+
+export default function Profile() {
   const lang = useTabPage('more')
   const zh = lang === 'zh'
-  const [saved, setSaved] = useState(() => loadLineup())
-  const [cap, setCap] = useState(() => loadCap())
-  const [rule, setRule] = useState(() => loadRule())
-  const [room, setRoom] = useState(() => loadRoom())
+  const [profile, setProfile] = useState(() => readProfile())
+  const [editing, setEditing] = useState(false)
+  const [nameDraft, setNameDraft] = useState(profile.nickname)
 
-  useDidShow(() => {
-    setSaved(loadLineup())
-    setCap(loadCap())
-    setRule(loadRule())
-    setRoom(loadRoom())
-  })
+  const saveName = () => {
+    const next = { ...profile, nickname: nameDraft.trim() || (zh ? 'NBA 球迷' : 'NBA Fan') }
+    setProfile(next)
+    setEditing(false)
+    try { Taro.setStorageSync(PROFILE_KEY, next) } catch (_) {}
+  }
 
-  const inj = useFetch(() => api.injuries(), [])
+  const toggleNotify = (val: boolean) => {
+    const next = { ...profile, notifyTipoff: val }
+    setProfile(next)
+    try { Taro.setStorageSync(PROFILE_KEY, next) } catch (_) {}
+  }
 
-  const picked = useMemo(() => LINEUP_SLOTS.map((s) => saved.slots?.[s.key]).filter(Boolean), [saved])
-  const gameDay = saved.date || TODAY
-  const simScore = picked.reduce((s, p) => s + calcPlayerScore(getPlayerDailyBox(p, gameDay), rule).total, 0)
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
 
   return (
     <View className='page'>
-      {/* Manager Hero Card */}
+      {/* Personal Account Card */}
       <View className='pr-hero card'>
-        <View className='row' style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <View className='row' style={{ gap: '10px' }}>
-            <View className='pr-avatar'><Text>🏀</Text></View>
+        <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <View className='row' style={{ gap: '12px' }}>
+            <View className='pr-avatar'><Text>👤</Text></View>
             <View>
-              <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
-                {zh ? '球队经理 · 演示账号' : 'Team Manager · Demo'}
-              </Text>
-              <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-                {room.name} #{room.code}
+              {editing ? (
+                <View className='row' style={{ gap: '6px' }}>
+                  <Input
+                    className='pr-input'
+                    value={nameDraft}
+                    onInput={(e) => setNameDraft(e.detail.value)}
+                    placeholder={zh ? '输入昵称' : 'Nickname'}
+                  />
+                  <View className='btn sm' onClick={saveName}><Text>{zh ? '保存' : 'Save'}</Text></View>
+                </View>
+              ) : (
+                <View className='row' style={{ gap: '6px' }} onClick={() => { setNameDraft(profile.nickname); setEditing(true) }}>
+                  <Text className='bold' style={{ fontSize: '16px', color: '#fff' }}>{profile.nickname}</Text>
+                  <Text className='blue small'>✎</Text>
+                </View>
+              )}
+              <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
+                {zh ? '本地访客账号 · 登录后可多端同步' : 'Local guest · Sign in to sync across devices'}
               </Text>
             </View>
           </View>
-          <View className='picker' onClick={() => setLang(zh ? 'en' : 'zh')}>{t('lang')}</View>
-        </View>
-
-        <View className='pr-stats'>
-          <View className='pr-stat' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
-            <Text className='pr-stat-v'>{picked.length}/5</Text>
-            <Text className='pr-stat-l'>{saved.locked ? (zh ? '已锁阵容' : 'Locked') : (zh ? '今日阵容' : 'Lineup')}</Text>
-          </View>
-          <View className='pr-stat' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-            <Text className='pr-stat-v blue'>{picked.length ? simScore.toFixed(1) : '—'}</Text>
-            <Text className='pr-stat-l'>{zh ? '今日模拟分' : 'Today Pts'}</Text>
-          </View>
-          <View className='pr-stat' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
-            <Text className='pr-stat-v orange'>{money(cap)}</Text>
-            <Text className='pr-stat-l'>{zh ? '薪资帽' : 'Salary Cap'}</Text>
-          </View>
         </View>
       </View>
 
-      {/* Active Fantasy Scoring Rules Card */}
-      <View className='pr-rule card' onClick={() => Taro.navigateTo({ url: '/pages/fantasy/index' })}>
-        <View className='row' style={{ justifyContent: 'space-between', marginBottom: '4px' }}>
-          <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
-            📐 {zh ? '当前计分规则（范特西分）' : 'Active Scoring Rules'}
-          </Text>
-          <Text className='blue small bold'>{zh ? '编辑 17 项规则 ›' : 'Edit Rules ›'}</Text>
+      {/* Account Binding (for WeChat MP + iOS Sign in with Apple) */}
+      <View className='pr-section card'>
+        <Text className='pr-sec-t'>{zh ? '账号与登录绑定' : 'Account & Sign-in'}</Text>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>{zh ? '微信账号' : 'WeChat'}</Text>
+          <Text className='dim small'>{zh ? '待接入小程序 / 微信登录' : 'Not linked'}</Text>
         </View>
-        <Text className='dim small' style={{ display: 'block', lineHeight: '16px' }}>
-          {formatRuleFormula(rule)} · {zh ? `两双 +${rule.doubleDouble} / 三双 +${rule.tripleDouble}` : `DD2 +${rule.doubleDouble} / TD3 +${rule.tripleDouble}`}
-        </Text>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>Apple ID</Text>
+          <Text className='dim small'>{zh ? 'iOS 端可用 Sign in with Apple' : 'Available on iOS'}</Text>
+        </View>
       </View>
 
-      {/* 2x2 Quick Navigation Grid */}
-      <View className='pr-grid'>
-        {[
-          ['⚡', zh ? '好友对战 PK' : 'Matchups PK', '/pages/matchups/index', true],
-          ['🏀', t('allTeams'), '/pages/teams/index', false],
-          ['🏆', t('standings'), '/pages/standings/index', true],
-          ['⭐', t('leaders'), '/pages/leaders/index', false],
-        ].map(([ico, label, url, isTab]) => (
-          <View
-            key={String(url)}
-            className='pr-tile card'
-            onClick={() => (isTab ? Taro.redirectTo({ url: String(url) }) : go(String(url)))}
+      {/* General Preferences */}
+      <View className='pr-section card'>
+        <Text className='pr-sec-t'>{zh ? '通用设置' : 'Preferences'}</Text>
+        <View className='pr-row' onClick={() => setLang(zh ? 'en' : 'zh')}>
+          <Text className='pr-row-l'>{zh ? '界面语言' : 'Language'}</Text>
+          <View className='picker'>{t('lang')}</View>
+        </View>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>{zh ? '当前时区' : 'Time Zone'}</Text>
+          <Text className='dim small'>{tz}</Text>
+        </View>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>{zh ? '赛前开赛提醒' : 'Tip-off Reminders'}</Text>
+          <Switch checked={Boolean(profile.notifyTipoff)} color='#6EE2F5' onChange={(e) => toggleNotify(e.detail.value)} />
+        </View>
+      </View>
+
+      {/* About & Privacy */}
+      <View className='pr-section card'>
+        <Text className='pr-sec-t'>{zh ? '关于与隐私' : 'About & Privacy'}</Text>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>{zh ? '版本' : 'Version'}</Text>
+          <Text className='dim small'>v2</Text>
+        </View>
+        <View className='pr-row'>
+          <Text className='pr-row-l'>{zh ? '数据模式' : 'Data Source'}</Text>
+          <Text className='dim small'>{process.env.TARO_APP_API_MODE === 'mock' ? (zh ? '离线演示' : 'Mock') : (zh ? '实时接口' : 'Live API')}</Text>
+        </View>
+        <View className='pr-row'>
+          <Text className='pr-row-l' style={{ color: '#F87171' }}>{zh ? '清除本地缓存' : 'Clear Local Cache'}</Text>
+          <Text
+            className='dim small'
+            onClick={() => {
+              Taro.clearStorageSync()
+              Taro.showToast({ title: zh ? '已清除本地缓存' : 'Cache cleared', icon: 'none' })
+            }}
           >
-            <Text className='pr-tile-ico'>{ico}</Text>
-            <Text className='pr-tile-lbl'>{label}</Text>
-          </View>
-        ))}
+            {zh ? '执行 ›' : 'Clear ›'}
+          </Text>
+        </View>
       </View>
 
-      {/* Injuries Section */}
-      <Section title={t('injuries')}>
-        <Loader loading={inj.loading} error={inj.error} onRetry={inj.reload} empty={!inj.loading && !(inj.data?.teams || []).length}>
-          {(inj.data?.teams || []).map((g: any) => (
-            <View key={g.team?.id} className='inj-group'>
-              <Text className='inj-team-t'>{teamName(g.team, true)}</Text>
-              <View className='card'>
-                {g.injuries.map((i: any, k: number) => (
-                  <View key={k} className='inj' onClick={() => i.player?.id && go(`/pages/player/index?id=${i.player.id}`)}>
-                    <Img src={headshotOf(i.player)} size={30} />
-                    <View className='flex1'>
-                      <Text className='inj-n'>{fullName(i.player)} <Text className='dim'>{i.player?.position}</Text></Text>
-                      <Text className='dim inj-d'>{[i.type, i.side, i.detail, i.return_date && `→ ${i.return_date}`].filter(Boolean).join(' · ')}</Text>
-                      {i.short_comment && <Text className='dim inj-d'>{i.short_comment}</Text>}
-                    </View>
-                    <Text className='inj-s'>{(lang === 'zh' && i.status_zh) || i.status}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-          ))}
-        </Loader>
-      </Section>
-
-      <View className='dim foot'>{t('about')} · v2 · {process.env.TARO_APP_API_MODE === 'mock' ? (zh ? '演示数据（离线快照）' : 'Demo data (offline snapshot)') : `API: ${process.env.TARO_APP_API_BASE}`}</View>
+      <View className='dim foot'>{t('about')} · v2</View>
       <BottomNav active='profile' />
     </View>
   )

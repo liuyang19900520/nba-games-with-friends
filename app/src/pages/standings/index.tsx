@@ -1,10 +1,12 @@
-// Leagues tab: sleek neon-underline primary tabs (Teams | Players) + glassmorphic pill sub-filters
+// Leagues tab: All NBA data & statistics (Teams | Players | Injuries)
 import { View, Text, ScrollView } from '@tarojs/components'
+import { useRouter } from '@tarojs/taro'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { t, getLang } from '../../lib/i18n'
 import { useFetch, useTabPage, go } from '../../lib/hooks'
-import { teamName, logoOf } from '../../lib/teams'
+import { teamName, logoOf, headshotOf } from '../../lib/teams'
+import { fullName } from '../../lib/names'
 import { stat } from '../../lib/fmt'
 import { loadMeta, fallbackMeta } from '../../lib/meta'
 import { Loader, Img, Table } from '../../components/ui'
@@ -88,21 +90,51 @@ function TeamStatRanks({ season }: { season: number }) {
   )
 }
 
+function LeagueInjuries() {
+  const inj = useFetch(() => api.injuries(), [])
+  return (
+    <View style={{ padding: '0 12px 12px' }}>
+      <Loader loading={inj.loading && !inj.data} error={inj.error} onRetry={inj.reload} empty={!inj.loading && !(inj.data?.teams || []).length}>
+        {(inj.data?.teams || []).map((g: any) => (
+          <View key={g.team?.id} className='grp'>
+            <Text className='grp-t'>{teamName(g.team, true)}</Text>
+            <View className='card'>
+              {g.injuries.map((i: any, k: number) => (
+                <View key={k} className='row' style={{ gap: '8px', padding: '10px 12px', borderBottom: '1px solid rgba(255,255,255,.06)' }}
+                  onClick={() => i.player?.id && go(`/pages/player/index?id=${i.player.id}`)}>
+                  <Img src={headshotOf(i.player)} size={32} />
+                  <View className='flex1'>
+                    <Text style={{ fontSize: '13px', color: '#fff', display: 'block' }}>{fullName(i.player)} <Text className='dim'>{i.player?.position}</Text></Text>
+                    <Text className='dim small' style={{ display: 'block' }}>{[i.type, i.side, i.detail, i.return_date && `→ ${i.return_date}`].filter(Boolean).join(' · ')}</Text>
+                    {i.short_comment && <Text className='dim small' style={{ display: 'block' }}>{i.short_comment}</Text>}
+                  </View>
+                  <Text style={{ color: '#F87171', fontSize: '12px', fontWeight: 700 }}>{(zh() && i.status_zh) || i.status}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ))}
+      </Loader>
+    </View>
+  )
+}
+
 export default function Leagues() {
   useTabPage('standings')
+  const params = useRouter().params as any
   const [meta, setMeta] = useState<any>(fallbackMeta)
   useEffect(() => { loadMeta().then(setMeta) }, [])
-  const [top, setTop] = useState('teams')
+  const [top, setTop] = useState(params.tab === 'injuries' || params.tab === 'players' ? params.tab : 'teams')
   const [teamView, setTeamView] = useState('East')
   const season = meta.current_season || 2027
   return (
     <View className={'page league-page' + (top === 'players' ? ' league-players' : '')}>
-      {/* Level 1: Sleek Neon-Underline Primary Tab Header */}
       <View className='lg-header'>
         <View className='lg-tabs'>
           {[
             ['teams', zh() ? '球队榜' : 'Teams'],
             ['players', zh() ? '球员榜' : 'Players'],
+            ['injuries', zh() ? '伤病' : 'Injuries'],
           ].map(([k, label]) => (
             <View key={k} className={'lg-tab' + (top === k ? ' on' : '')} onClick={() => setTop(k)}>
               <Text className='lg-tab-t'>{label}</Text>
@@ -117,7 +149,6 @@ export default function Leagues() {
 
       {top === 'teams' && (
         <View>
-          {/* Level 2: Unified Glassmorphic Pill Track */}
           <View className='lg-subwrap'>
             <View className='lg-subtrack'>
               {[
@@ -150,6 +181,7 @@ export default function Leagues() {
         </View>
       )}
       {top === 'players' && <PlayerLeaders />}
+      {top === 'injuries' && <LeagueInjuries />}
       <BottomNav active='leagues' />
     </View>
   )
