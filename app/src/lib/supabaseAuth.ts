@@ -1,7 +1,7 @@
 import Taro from '@tarojs/taro'
 
-const SUPABASE_URL = (typeof process !== 'undefined' && process.env.TARO_APP_SUPABASE_URL) || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
-const SUPABASE_ANON_KEY = (typeof process !== 'undefined' && process.env.TARO_APP_SUPABASE_ANON_KEY) || ''
+const SUPABASE_URL = 'https://mskiqxypbmgcgxhziqjh.supabase.co'
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY'
 const SESSION_KEY = 'supabase:session:v1'
 const isH5 = () => Taro.getEnv() === Taro.ENV_TYPE.WEB && typeof window !== 'undefined'
 
