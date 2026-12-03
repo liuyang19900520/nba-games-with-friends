@@ -32,10 +32,9 @@ export default function Game() {
     <View className='page'>
       <Loader loading={q.loading && !q.data} error={q.error} onRetry={q.reload}>
         {g && <Header g={g} />}
-        <Tabs sticky value={tab} onChange={setTab} items={[['box', t('boxscore')], ['compare', t('compare')], ['pbp', t('pbp')], ['info', t('info')]]} />
+        <Tabs sticky value={tab} onChange={setTab} items={[['box', t('boxscore')], ['compare', t('compare')], ['info', t('info')]]} />
         {g && tab === 'box' && <Box d={d} rules={fantasyRules} />}
         {g && tab === 'compare' && <Compare d={d} />}
-        {g && tab === 'pbp' && <Plays d={d} />}
         {g && tab === 'info' && <Info d={d} />}
       </Loader>
     </View>
@@ -142,30 +141,6 @@ function Compare({ d }: { d: any }) {
   )
 }
 
-function Plays({ d }: { d: any }) {
-  const plays: any[] = d.plays || []
-  const periods = Array.from(new Set(plays.map((p) => p.period))).sort((x, y) => x - y)
-  const [per, setPer] = useState<number>(periods[0] || 1)
-  const g = d.game
-  const list = plays.filter((p) => p.period === per).slice().reverse()
-  return (
-    <View className='pad'>
-      <Loader empty={!plays.length}>
-        <View style={{ marginBottom: '8px' }}><Seg items={periods.map((p) => [String(p), p <= 4 ? `Q${p}` : `OT${p - 4}`])} value={String(per)} onChange={(k) => setPer(+k)} /></View>
-        <View className='card'>
-          {list.map((p) => (
-            <View key={p.id || p.seq} className={'play' + (p.scoring ? ' scoring' : '')}>
-              <Text className='pl-c dim'>{p.clock}</Text>
-              <View className='pl-dot' style={{ background: p.team_id ? (p.team_id === g.home.id ? teamColor(g.home) : teamColor(g.away)) : '#333' }} />
-              <Text className='flex1 pl-t'>{p.text}</Text>
-              <Text className='pl-s'>{p.away_score}-{p.home_score}</Text>
-            </View>
-          ))}
-        </View>
-      </Loader>
-    </View>
-  )
-}
 
 function WinProb({ wp, g }: { wp: any[]; g: any }) {
   const step = Math.max(1, Math.ceil(wp.length / 80))

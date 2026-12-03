@@ -1,0 +1,97 @@
+import Taro from '@tarojs/taro'
+
+const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
+const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || ''
+const SESSION_KEY = 'supabase:session:v1'
+
+export interface AuthUser {
+  id: string
+  email?: string
+  name?: string
+  avatar_url?: string
+  provider?: string
+}
+
+export interface AuthSession {
+  access_token: string
+  user: AuthUser
+}
+
+export function loadAuthSession(): AuthSession | null {
+  try {
+    const s = Taro.getStorageSync(SESSION_KEY)
+    return s && s.access_token && s.user ? s : null
+  } catch (_) {
+    return null
+  }
+}
+
+export function saveAuthSession(session: AuthSession | null) {
+  try {
+    if (session) Taro.setStorageSync(SESSION_KEY, session)
+    else Taro.removeStorageSync(SESSION_KEY)
+  } catch (_) {}
+}
+
+export function startGoogleOAuth() {
+  if (process.env.TARO_ENV !== 'h5' || typeof window === 'undefined') {
+    Taro.showToast({ title: '请在网页端使用 Google 登录测试', icon: 'none' })
+    return
+  }
+  const redirectTo = `${window.location.origin}${window.location.pathname}`
+  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectTo)}`
+  window.location.href = url
+}
+
+export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSession | null; error?: string }> {
+  if (process.env.TARO_ENV !== 'h5' || typeof window === 'undefined') return {}
+  const hash = window.location.hash || ''
+  const idx = hash.indexOf('access_token=')
+  const errIdx = hash.indexOf('error_description=')
+
+  if (errIdx !== -1) {
+    const params = new URLSearchParams(hash.slice(hash.indexOf('error')))
+    const msg = params.get('error_description') || params.get('error') || 'Google 登录失败'
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    return { error: msg }
+  }
+
+  if (idx === -1) return {}
+  const params = new URLSearchParams(hash.slice(idx))
+  const accessToken = params.get('access_token')
+  if (!accessToken) return {}
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
+      },
+    })
+    if (!res.ok) {
+      const txt = await res.text()
+      return { error: `获取用户信息失败 (${res.status}): ${txt.slice(0, 120)}` }
+    }
+    const u = await res.json()
+    const meta = u.user_metadata || {}
+    const session: AuthSession = {
+      access_token: accessToken,
+      user: {
+        id: u.id,
+        email: u.email,
+        name: meta.full_name || meta.name || u.email?.split('@')[0] || 'NBA 球迷',
+        avatar_url: meta.avatar_url || meta.picture,
+        provider: u.app_metadata?.provider || 'google',
+      },
+    }
+    saveAuthSession(session)
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    return { session }
+  } catch (e: any) {
+    return { error: e?.message || '网络错误' }
+  }
+}
+
+export function signOutAuth() {
+  saveAuthSession(null)
+}

@@ -1,8 +1,12 @@
-import { View, Text, Input, Switch } from '@tarojs/components'
+import { View, Text, Input, Switch, Image } from '@tarojs/components'
 import Taro from '@tarojs/taro'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { t, setLang } from '../../lib/i18n'
 import { useTabPage } from '../../lib/hooks'
+import {
+  AuthSession, loadAuthSession, startGoogleOAuth,
+  consumeGoogleOAuthCallback, signOutAuth,
+} from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
 import './index.less'
 
@@ -22,6 +26,18 @@ export default function Profile() {
   const [profile, setProfile] = useState(() => readProfile())
   const [editing, setEditing] = useState(false)
   const [nameDraft, setNameDraft] = useState(profile.nickname)
+  const [auth, setAuth] = useState<AuthSession | null>(() => loadAuthSession())
+
+  useEffect(() => {
+    consumeGoogleOAuthCallback().then((res) => {
+      if (res.session) {
+        setAuth(res.session)
+        Taro.showToast({ title: zh ? 'Google 登录成功' : 'Signed in with Google', icon: 'success' })
+      } else if (res.error) {
+        Taro.showToast({ title: res.error, icon: 'none', duration: 3500 })
+      }
+    })
+  }, [])
 
   const saveName = () => {
     const next = { ...profile, nickname: nameDraft.trim() || (zh ? 'NBA 球迷' : 'NBA Fan') }
@@ -36,7 +52,14 @@ export default function Profile() {
     try { Taro.setStorageSync(PROFILE_KEY, next) } catch (_) {}
   }
 
+  const handleSignOut = () => {
+    signOutAuth()
+    setAuth(null)
+    Taro.showToast({ title: zh ? '已退出登录' : 'Signed out', icon: 'none' })
+  }
+
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
+  const displayName = auth?.user?.name || profile.nickname
 
   return (
     <View className='page'>
@@ -44,7 +67,13 @@ export default function Profile() {
       <View className='pr-hero card'>
         <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <View className='row' style={{ gap: '12px' }}>
-            <View className='pr-avatar'><Text>👤</Text></View>
+            <View className='pr-avatar'>
+              {auth?.user?.avatar_url ? (
+                <Image src={auth.user.avatar_url} style={{ width: '44px', height: '44px', borderRadius: '50%' }} />
+              ) : (
+                <Text>👤</Text>
+              )}
+            </View>
             <View>
               {editing ? (
                 <View className='row' style={{ gap: '6px' }}>
@@ -57,22 +86,32 @@ export default function Profile() {
                   <View className='btn sm' onClick={saveName}><Text>{zh ? '保存' : 'Save'}</Text></View>
                 </View>
               ) : (
-                <View className='row' style={{ gap: '6px' }} onClick={() => { setNameDraft(profile.nickname); setEditing(true) }}>
-                  <Text className='bold' style={{ fontSize: '16px', color: '#fff' }}>{profile.nickname}</Text>
+                <View className='row' style={{ gap: '6px' }} onClick={() => { setNameDraft(displayName); setEditing(true) }}>
+                  <Text className='bold' style={{ fontSize: '16px', color: '#fff' }}>{displayName}</Text>
                   <Text className='blue small'>✎</Text>
                 </View>
               )}
               <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
-                {zh ? '本地访客账号 · 登录后可多端同步' : 'Local guest · Sign in to sync across devices'}
+                {auth?.user?.email
+                  ? `Google · ${auth.user.email}`
+                  : (zh ? '本地访客账号 · 可用 Google 注册/登录测试' : 'Local guest · Sign in with Google')}
               </Text>
             </View>
           </View>
         </View>
       </View>
 
-      {/* Account Binding (for WeChat MP + iOS Sign in with Apple) */}
+      {/* Account Binding (Supabase Google OAuth + WeChat MP + iOS Sign in with Apple) */}
       <View className='pr-section card'>
         <Text className='pr-sec-t'>{zh ? '账号与登录绑定' : 'Account & Sign-in'}</Text>
+        <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
+          <Text className='pr-row-l'>Google (Supabase Auth)</Text>
+          {auth ? (
+            <Text className='orange small'>{zh ? '已登录 · 点击退出' : 'Signed in · Sign out'}</Text>
+          ) : (
+            <View className='btn sm primary'><Text>{zh ? 'Google 注册 / 登录' : 'Sign in with Google'}</Text></View>
+          )}
+        </View>
         <View className='pr-row'>
           <Text className='pr-row-l'>{zh ? '微信账号' : 'WeChat'}</Text>
           <Text className='dim small'>{zh ? '待接入小程序 / 微信登录' : 'Not linked'}</Text>
