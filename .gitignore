@@ -11,3 +11,4 @@ espn-cache/
 .vercel
 .DS_Store
 screens/
+supabase/.temp/

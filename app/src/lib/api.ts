@@ -6,7 +6,7 @@
 // Cache: in-memory + Taro storage (stale-while-revalidate-ish TTL).
 import Taro from '@tarojs/taro'
 
-const BASE = (process.env.TARO_APP_API_BASE || '').replace(/\/$/, '')
+const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 const MODE = process.env.TARO_APP_API_MODE || 'request'
 const mem = new Map<string, { t: number; v: any }>()
 let cloudInited = false

@@ -24,10 +24,8 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      - name: Build H5 (mock data)
+      - name: Build H5
         run: npx taro build --type h5
-        env:
-          TARO_APP_API_MODE: mock
       - name: Build WeChat mini program
         run: npx taro build --type weapp
       - name: Check weapp main package < 2MB

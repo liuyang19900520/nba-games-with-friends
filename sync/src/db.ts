@@ -5,8 +5,9 @@ const url = process.env.DATABASE_URL || "postgres://postgres@127.0.0.1:5434/post
 export const pool = new Pool({
   connectionString: url,
   max: 2,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 30000,
+  ssl: /sslmode=require|supabase/.test(url) ? { rejectUnauthorized: false } : undefined,
 });
 
 export async function query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
