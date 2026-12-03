@@ -1,8 +1,9 @@
 import Taro from '@tarojs/taro'
 
-const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
-const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || ''
+const SUPABASE_URL = (typeof process !== 'undefined' && process.env.TARO_APP_SUPABASE_URL) || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
+const SUPABASE_ANON_KEY = (typeof process !== 'undefined' && process.env.TARO_APP_SUPABASE_ANON_KEY) || ''
 const SESSION_KEY = 'supabase:session:v1'
+const isH5 = () => Taro.getEnv() === Taro.ENV_TYPE.WEB && typeof window !== 'undefined'
 
 export interface AuthUser {
   id: string
@@ -34,7 +35,7 @@ export function saveAuthSession(session: AuthSession | null) {
 }
 
 export function startGoogleOAuth() {
-  if (process.env.TARO_ENV !== 'h5' || typeof window === 'undefined') {
+  if (!isH5()) {
     Taro.showToast({ title: '请在网页端使用 Google 登录测试', icon: 'none' })
     return
   }
@@ -44,7 +45,7 @@ export function startGoogleOAuth() {
 }
 
 export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSession | null; error?: string }> {
-  if (process.env.TARO_ENV !== 'h5' || typeof window === 'undefined') return {}
+  if (!isH5()) return {}
   const hash = window.location.hash || ''
   const idx = hash.indexOf('access_token=')
   const errIdx = hash.indexOf('error_description=')
