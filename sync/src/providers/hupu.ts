@@ -113,19 +113,26 @@ export class HupuProvider implements DataProvider {
       const html = await this.getHtml(`https://nba.hupu.com/games/${day}`);
       const chunks = html.split('<div class="list_box">').slice(1);
       for (const chunk of chunks) {
-        const teamLinks = [...chunk.matchAll(/<div class="team_vs_a_[12][\s\S]*?<a[^>]*>([^<]+)<\/a>/g)].map((m) => m[1].trim());
-        // Extract team names from span > a inside team_vs_a_1 and team_vs_a_2
-        const txtMatches = [...chunk.matchAll(/<div class="txt">[\s\S]*?<span class="num[^"]*">\s*([^<]*)\s*<\/span>[\s\S]*?<a[^>]*>([^<]+)<\/a>/g)];
-        if (txtMatches.length < 2) continue;
+        // Extract team names (and optional scores) from <div class="txt"> inside team_vs_a_1 and team_vs_a_2
+        const txtBlocks = [...chunk.matchAll(/<div class="txt">([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+        if (txtBlocks.length < 2) continue;
+        const parseTxt = (block: string) => {
+          const numM = /<span class="num[^"]*">\s*([^<]*)\s*<\/span>/.exec(block);
+          const aM = /<a[^>]*>([^<]+)<\/a>/.exec(block);
+          return { score: numM ? parseInt(numM[1], 10) : NaN, name: aM ? aM[1].trim() : "" };
+        };
+        const t1 = parseTxt(txtBlocks[0]);
+        const t2 = parseTxt(txtBlocks[1]);
+        if (!t1.name || !t2.name) continue;
 
         // Hupu lists away/top or team1 vs team2; match boxscore ID
         const boxM = /games\/boxscore\/(\d+)/.exec(chunk);
-        const gameId = boxM ? boxM[1] : `${day}-${txtMatches[0][2]}-${txtMatches[1][2]}`;
+        const gameId = boxM ? boxM[1] : `${day}-${t1.name}-${t2.name}`;
 
-        const score1 = parseInt(txtMatches[0][1], 10);
-        const abbr1 = abbrFromZh(txtMatches[0][2]);
-        const score2 = parseInt(txtMatches[1][1], 10);
-        const abbr2 = abbrFromZh(txtMatches[1][2]);
+        const score1 = t1.score;
+        const abbr1 = abbrFromZh(t1.name);
+        const score2 = t2.score;
+        const abbr2 = abbrFromZh(t2.name);
         if (!abbr1 || !abbr2) continue;
 
         const statusM = /<div class="team_vs_b">[\s\S]*?<span class="b">([\s\S]*?)<\/span>/.exec(chunk);
