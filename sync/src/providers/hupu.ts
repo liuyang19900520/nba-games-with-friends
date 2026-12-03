@@ -55,10 +55,18 @@ export class HupuProvider implements DataProvider {
   private discoveredPlayers = new Map<string, NormalizedPlayer>();
 
   private async getHtml(url: string): Promise<string> {
-    await sleep(250);
-    const res = await fetch(url, { headers: HEADERS });
-    if (!res.ok) throw new Error(`Hupu ${url} -> HTTP ${res.status}`);
-    return await res.text();
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await sleep(attempt === 1 ? 250 : 1200 * attempt);
+      try {
+        const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`Hupu ${url} -> HTTP ${res.status}`);
+        return await res.text();
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
   }
 
   async fetchTeams(): Promise<NormalizedTeam[]> {
