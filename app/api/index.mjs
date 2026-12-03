@@ -690,7 +690,7 @@ async function adminSyncStatus(req) {
       (SELECT count(*)::int FROM public.games WHERE status = 'scheduled') AS games_scheduled,
       (SELECT count(*)::int FROM public.games WHERE status = 'final') AS games_final,
       (SELECT count(*)::int FROM public.player_game_stats) AS player_game_stats,
-      (SELECT count(*)::int FROM public.player_injuries) AS injuries
+      (SELECT count(*)::int FROM public.players WHERE injury_status IS NOT NULL) AS injuries
   `);
   const upcoming = await q(`
     SELECT game_date::text AS date,
