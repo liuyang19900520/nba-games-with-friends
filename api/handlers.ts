@@ -364,10 +364,32 @@ async function leaders(r: Req) {
     }, MID);
   }
 
+  const allRows = await q(`
+    SELECT s.*,
+      json_build_object('id',p.id,'name',p.name,'name_zh',p.name_zh,'last_name',p.last_name,'short_name',p.short_name,'headshot_url',p.headshot_url,'position',p.position) AS player,
+      ${TEAM_BRIEF("t")} AS team
+    FROM player_season_stats s
+    JOIN players p ON p.id=s.player_id
+    LEFT JOIN teams t ON t.id=s.team_id
+    WHERE s.season=$1 AND s.season_type=$2
+  `, [season, stype]);
+
   const targetCats = LEADER_CATS.filter((c) => c.type === kind);
-  const categories = await Promise.all(
-    targetCats.map(async (c) => ({ key: c.key, ...STAT_LABELS[c.key], leaders: await buildCat(c) })),
-  );
+  const categories = targetCats.map((c) => {
+    const sorted = allRows
+      .filter((row) => row[c.col] != null)
+      .sort((a, b) => Number(b[c.col]) - Number(a[c.col]))
+      .slice(0, limit)
+      .map((row, idx) => ({
+        rank: idx + 1,
+        value: row[c.col],
+        gp: row.gp,
+        player: row.player,
+        team: row.team,
+        stats: { pts: row.pts, reb: row.reb, ast: row.ast, stl: row.stl, blk: row.blk, min: row.min, fg_pct: row.fg_pct, fg3_pct: row.fg3_pct, ft_pct: row.ft_pct },
+      }));
+    return { key: c.key, ...STAT_LABELS[c.key], leaders: sorted };
+  });
   return json(200, { season, season_type: stype, type: kind, categories: categories.filter((c) => c.leaders.length > 0) }, MID);
 }
 

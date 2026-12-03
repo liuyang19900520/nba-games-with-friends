@@ -22,6 +22,7 @@ export default function Schedule({ initialDate }: ScheduleProps) {
   const q = useFetch(() => (mode === 'upcoming' ? api.gamesRange(TODAY, addDays(TODAY, UPCOMING_DAYS - 1))
     : mode === 'results' ? api.gamesRange(addDays(TODAY, -RECENT_DAYS), addDays(TODAY, -1)) : api.games(day)), [mode, day])
   let games: any[] = q.data?.games || []
+  if (mode === 'upcoming') games = games.filter((g) => status(g)[0] !== 'final')
   if (mode === 'results') games = games.filter((g) => status(g)[0] !== 'pre').reverse()
   const live = mode === 'upcoming' ? games.filter((g) => status(g)[0] === 'live') : []
   const rest = games.filter((g) => !live.includes(g))
