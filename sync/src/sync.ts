@@ -14,24 +14,43 @@ function makeProvider(name: string): DataProvider {
   return new SeedProvider();
 }
 
+const idCache = new Map<string, number>();
+const nextIdCache = new Map<string, number>();
+let cacheLoaded = false;
+
+async function preloadIdCache() {
+  if (cacheLoaded) return;
+  const rows = await query<{ entity_type: string; source: string; external_id: string; internal_id: string }>(
+    `SELECT entity_type, source, external_id, internal_id FROM public.external_id_map`,
+  );
+  for (const r of rows) idCache.set(`${r.entity_type}:${r.source}:${r.external_id}`, Number(r.internal_id));
+  for (const [et, tbl] of [["team", "teams"], ["player", "players"], ["game", "games"]] as const) {
+    const [m] = await query<{ m: string }>(
+      `SELECT greatest(coalesce((SELECT max(id) FROM public.${tbl}), 0), coalesce((SELECT max(internal_id) FROM public.external_id_map WHERE entity_type=$1), 0)) AS m`,
+      [et],
+    );
+    nextIdCache.set(et, Number(m.m) + 1);
+  }
+  cacheLoaded = true;
+}
+
 async function resolveOrCreateId(
   entityType: "team" | "player" | "game",
   source: string,
   externalId: string,
   preferredId?: number,
 ): Promise<number> {
-  const existing = await query<{ internal_id: string }>(
-    `SELECT internal_id FROM public.external_id_map WHERE entity_type=$1 AND source=$2 AND external_id=$3`,
-    [entityType, source, externalId],
-  );
-  if (existing.length) return Number(existing[0].internal_id);
+  await preloadIdCache();
+  const key = `${entityType}:${source}:${externalId}`;
+  const cached = idCache.get(key);
+  if (cached !== undefined) return cached;
 
   let internalId = preferredId;
   if (!internalId) {
-    const tbl = entityType === "team" ? "teams" : entityType === "player" ? "players" : "games";
-    const rows = await query<{ next_id: string }>(`SELECT coalesce(max(id), 0) + 1 AS next_id FROM public.${tbl}`);
-    internalId = Number(rows[0].next_id);
+    internalId = nextIdCache.get(entityType) || 1;
+    nextIdCache.set(entityType, internalId + 1);
   }
+  idCache.set(key, internalId);
   await upsert("external_id_map", ["entity_type", "source", "external_id"], {
     entity_type: entityType,
     internal_id: internalId,
