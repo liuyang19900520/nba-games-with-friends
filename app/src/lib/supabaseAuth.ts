@@ -96,3 +96,9 @@ export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSess
 export function signOutAuth() {
   saveAuthSession(null)
 }
+
+export const SUPER_ADMIN_EMAIL = 'liuyang19900520@gmail.com'
+
+export function isSuperAdmin(session: AuthSession | null): boolean {
+  return !!session?.user?.email && session.user.email.toLowerCase() === SUPER_ADMIN_EMAIL
+}

@@ -2,10 +2,10 @@ import { View, Text, Input, Switch, Image } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useEffect, useState } from 'react'
 import { t, setLang } from '../../lib/i18n'
-import { useTabPage } from '../../lib/hooks'
+import { useTabPage, go } from '../../lib/hooks'
 import {
   AuthSession, loadAuthSession, startGoogleOAuth,
-  consumeGoogleOAuthCallback, signOutAuth,
+  consumeGoogleOAuthCallback, signOutAuth, isSuperAdmin,
 } from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
 import './index.less'
@@ -121,6 +121,20 @@ export default function Profile() {
           <Text className='dim small'>{zh ? 'iOS 端可用 Sign in with Apple' : 'Available on iOS'}</Text>
         </View>
       </View>
+
+      {isSuperAdmin(auth) && (
+        <View className='pr-section card'>
+          <Text className='pr-sec-t'>{zh ? '超级管理员后台' : 'Super Admin'}</Text>
+          <View className='pr-row' onClick={() => go('/pages/admin/index')}>
+            <Text className='pr-row-l'>{zh ? '数据同步状态监控' : 'Data Sync Monitor'}</Text>
+            <Text className='blue small'>{zh ? '进入后台 ›' : 'Open ›'}</Text>
+          </View>
+          <View className='pr-row' onClick={() => go('/pages/fantasy/index')}>
+            <Text className='pr-row-l'>{zh ? '积分规则权重设置' : 'Scoring Rules'}</Text>
+            <Text className='blue small'>{zh ? '编辑规则 ›' : 'Edit ›'}</Text>
+          </View>
+        </View>
+      )}
 
       {/* General Preferences */}
       <View className='pr-section card'>

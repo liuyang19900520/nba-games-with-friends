@@ -654,12 +654,75 @@ async function injuries() {
   }
   return json(200, { updated_at: (/* @__PURE__ */ new Date()).toISOString(), teams: Array.from(byTeam.values()) }, MID);
 }
+var SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "liuyang19900520@gmail.com").toLowerCase();
+var SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || "https://mskiqxypbmgcgxhziqjh.supabase.co";
+var SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || "";
+async function requireSuperAdmin(req) {
+  const raw = req.headers?.authorization || req.headers?.Authorization;
+  const authHeader = Array.isArray(raw) ? raw[0] : raw;
+  const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) return err(401, "unauthorized", "\u8BF7\u5148\u4F7F\u7528\u8D85\u7EA7\u7BA1\u7406\u5458\u8D26\u53F7\u767B\u5F55");
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}
+    }
+  });
+  if (!r.ok) return err(401, "unauthorized", "\u767B\u5F55\u51ED\u8BC1\u5DF2\u8FC7\u671F\u6216\u65E0\u6548");
+  const u = await r.json();
+  const email = String(u?.email || "").toLowerCase();
+  if (!email || email !== SUPER_ADMIN_EMAIL) {
+    return err(403, "forbidden", `\u4EC5\u8D85\u7EA7\u7BA1\u7406\u5458 (${SUPER_ADMIN_EMAIL}) \u53EF\u8BBF\u95EE`);
+  }
+  return { email };
+}
+async function adminSyncStatus(req) {
+  const auth = await requireSuperAdmin(req);
+  if ("status" in auth) return auth;
+  const today = etToday();
+  const [counts] = await q(`
+    SELECT
+      (SELECT count(*)::int FROM public.teams) AS teams,
+      (SELECT count(*)::int FROM public.players) AS players,
+      (SELECT count(*)::int FROM public.players WHERE salary IS NOT NULL AND salary > 0) AS players_with_salary,
+      (SELECT count(*)::int FROM public.player_season_stats WHERE pts IS NOT NULL) AS players_with_stats,
+      (SELECT count(*)::int FROM public.games) AS games,
+      (SELECT count(*)::int FROM public.games WHERE status = 'scheduled') AS games_scheduled,
+      (SELECT count(*)::int FROM public.games WHERE status = 'final') AS games_final,
+      (SELECT count(*)::int FROM public.player_game_stats) AS player_game_stats,
+      (SELECT count(*)::int FROM public.player_injuries) AS injuries
+  `);
+  const upcoming = await q(`
+    SELECT game_date::text AS date,
+           count(*)::int AS total,
+           count(*) FILTER (WHERE status = 'scheduled')::int AS scheduled,
+           count(*) FILTER (WHERE status = 'final')::int AS final
+    FROM public.games
+    WHERE game_date >= $1::date AND game_date <= ($1::date + interval '7 days')
+    GROUP BY game_date
+    ORDER BY game_date ASC
+  `, [today]);
+  const runs = await q(`
+    SELECT id, source, job_type, scope, status, items_synced, error, started_at, finished_at
+    FROM public.sync_runs
+    ORDER BY started_at DESC
+    LIMIT 30
+  `);
+  return json(200, {
+    admin_email: auth.email,
+    today_et: today,
+    counts,
+    upcoming_by_date: upcoming,
+    recent_runs: runs
+  }, "no-store");
+}
 async function route(req) {
   if (req.method === "OPTIONS") return { status: 204, headers: CORS, body: "" };
   const p = req.path.replace(/\/+$/, "") || "/";
   try {
     if (p === "/api/v1/health") return json(200, { ok: true, db: "ok", time: (/* @__PURE__ */ new Date()).toISOString() }, "no-store");
     if (p === "/api/v1/meta") return await meta();
+    if (p === "/api/v1/admin/sync-status") return await adminSyncStatus(req);
     if (p === "/api/v1/teams") return await teams(req);
     if (p === "/api/v1/standings") return await standings(req);
     if (p === "/api/v1/stats/teams") return await teamStats(req);
@@ -691,7 +754,7 @@ async function handler(req, res) {
   url.searchParams.forEach((v, k) => {
     query[k] = v;
   });
-  const r = await route({ method: req.method || "GET", path: url.pathname, query });
+  const r = await route({ method: req.method || "GET", path: url.pathname, query, headers: req.headers });
   res.writeHead(r.status, r.headers);
   res.end(req.method === "HEAD" ? void 0 : r.body);
 }
