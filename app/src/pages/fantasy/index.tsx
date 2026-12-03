@@ -7,10 +7,11 @@ import { readFantasyRules, saveFantasyRules, resetFantasyRules } from '../../lib
 import { useFetch } from '../../lib/hooks'
 import { fullName } from '../../lib/names'
 import { headshotOf } from '../../lib/teams'
+import { addDays, etToday } from '../../lib/fmt'
 import { Loader, Img } from '../../components/ui'
 import './index.less'
 
-const GAME_ID = '401909877'
+const TODAY = process.env.TARO_APP_DEFAULT_DATE || etToday()
 const labels: Record<string, [string, string]> = {
   ...Object.fromEntries(defaultRules.stats.map((r) => [r.key, [r.labelZh, r.labelEn]])),
   doubleDouble: ['两双奖励', 'Double-double bonus'], tripleDouble: ['三双奖励', 'Triple-double bonus'],
@@ -23,7 +24,13 @@ export default function FantasyRulesPage() {
   const [message, setMessage] = useState('')
   const [selected, setSelected] = useState(0)
   const [side, setSide] = useState(0)
-  const game = useFetch(() => api.game(GAME_ID), [])
+  const recentGames = useFetch(() => api.gamesRange(addDays(TODAY, -14), TODAY), [])
+  const sampleGameId = useMemo(() => {
+    const list: any[] = recentGames.data?.games || []
+    const played = list.filter((g) => g.state === 'final' || g.state === 'in' || g.status === 'final' || g.status === 'live')
+    return String((played[played.length - 1] || list[0])?.id || '')
+  }, [recentGames.data])
+  const game = useFetch(() => (sampleGameId ? api.game(sampleGameId) : Promise.resolve(null)), [sampleGameId])
   useDidShow(() => {
     const latest = readFantasyRules()
     setRules(latest)

@@ -4,9 +4,11 @@ import type { DataProvider } from "./provider.ts";
 import { SeedProvider } from "./providers/seed.ts";
 import { BallDontLieProvider } from "./providers/balldontlie.ts";
 import { NbaCdnProvider } from "./providers/nba-cdn.ts";
+import { HupuProvider } from "./providers/hupu.ts";
 import { recomputeSeasonStats } from "./aggregator.ts";
 
 function makeProvider(name: string): DataProvider {
+  if (name === "hupu") return new HupuProvider();
   if (name === "balldontlie") return new BallDontLieProvider();
   if (name === "nba-cdn") return new NbaCdnProvider();
   return new SeedProvider();
@@ -154,26 +156,121 @@ export async function run(argv = process.argv.slice(2)) {
       });
       items++;
 
-      for (const s of detail.box) {
-        const tm = findTeamByAbbr(s.teamAbbr);
-        const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
-        if (!tm) continue;
-        await upsert("player_game_stats", ["game_id", "player_id"], {
-          game_id: gameId,
-          player_id: pid,
-          team_id: tm.id,
-          starter: s.starter,
-          dnp: s.dnp,
-          dnp_reason: s.dnpReason ?? null,
-          minutes: s.minutes,
-          pts: s.pts, reb: s.reb, oreb: s.oreb, dreb: s.dreb,
-          ast: s.ast, stl: s.stl, blk: s.blk, tov: s.tov, pf: s.pf,
-          fgm: s.fgm, fga: s.fga, fg3m: s.fg3m, fg3a: s.fg3a, ftm: s.ftm, fta: s.fta,
-          plus_minus: s.plusMinus,
-        });
-        items++;
+      if (detail.box.length > 0) {
+        const discovered = await provider.fetchPlayers();
+        const byExt = new Map(discovered.map((p) => [p.externalId, p]));
+        for (const s of detail.box) {
+          const tm = findTeamByAbbr(s.teamAbbr);
+          const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
+          const dPl = byExt.get(s.playerExternalId);
+          if (dPl) {
+            await upsert("players", ["id"], {
+              id: pid,
+              name: dPl.name,
+              name_zh: dPl.nameZh ?? null,
+              short_name: dPl.shortName ?? null,
+              team_id: tm?.id ?? null,
+              position: dPl.position ?? null,
+              position_zh: dPl.position ? POSITION_ZH[dPl.position] ?? null : null,
+              pos_group: posGroup(dPl.position),
+              is_active: true,
+              bio: dPl.bio ?? {},
+            });
+          }
+          if (!tm) continue;
+          await upsert("player_game_stats", ["game_id", "player_id"], {
+            game_id: gameId,
+            player_id: pid,
+            team_id: tm.id,
+            starter: s.starter,
+            dnp: s.dnp,
+            dnp_reason: s.dnpReason ?? null,
+            minutes: s.minutes,
+            pts: s.pts, reb: s.reb, oreb: s.oreb, dreb: s.dreb,
+            ast: s.ast, stl: s.stl, blk: s.blk, tov: s.tov, pf: s.pf,
+            fgm: s.fgm, fga: s.fga, fg3m: s.fg3m, fg3a: s.fg3a, ftm: s.ftm, fta: s.fta,
+            plus_minus: s.plusMinus,
+          });
+          items++;
+        }
       }
     }
+
+    // 3b. Enrich missing/hotlinked player headshots & bios (rate-limited batch)
+    if (provider instanceof HupuProvider) {
+      const enrichLimit = Number(argv.find((a) => a.startsWith("--enrich="))?.split("=")[1] || 20);
+      if (enrichLimit > 0) {
+        const missing = await query<{ id: number; bio: any }>(
+          `SELECT id, bio FROM public.players WHERE (headshot_url IS NULL OR headshot_url LIKE 'https://gdc.hupucdn.com%') AND bio->>'hupu_slug' IS NOT NULL ORDER BY id DESC LIMIT $1`,
+          [enrichLimit],
+        );
+        for (const row of missing) {
+          try {
+            const prof = await provider.fetchPlayerProfile(row.bio.hupu_slug);
+            await pool.query(
+              `UPDATE public.players SET headshot_url = $2, jersey = coalesce($3, jersey), bio = bio || $4::jsonb WHERE id = $1`,
+              [row.id, prof.headshotUrl ?? null, prof.jersey ?? null, JSON.stringify(prof.bio ?? {})],
+            );
+            items++;
+          } catch (_) { /* skip individual profile error */ }
+        }
+      }
+    }
+
+    // 3c. Sync player salaries (once when many players lack salary, or with --salaries)
+    const [{ need_sal }] = await query<{ need_sal: number }>(`SELECT count(*)::int AS need_sal FROM public.players WHERE salary IS NULL`);
+    if (argv.includes("--salaries") || need_sal > 50) {
+      for (let tid = 1; tid <= 30; tid++) {
+        try {
+          const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${tid}/roster`);
+          if (!r.ok) continue;
+          const data: any = await r.json();
+          const teamAbbr = data.team?.abbreviation;
+          for (const a of data.athletes || []) {
+            const sal = a.contract?.salary;
+            const name = String(a.fullName || "").trim();
+            if (!name || !sal) continue;
+            const contracts = JSON.stringify([{ season, salary: Number(sal), team_abbr: teamAbbr || null }]);
+            await pool.query(
+              `UPDATE public.players SET salary = $2, contracts = $3::jsonb, jersey = coalesce(jersey, $4)
+               WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
+              [name, Number(sal), contracts, a.jersey ? String(a.jersey) : null],
+            );
+          }
+        } catch (_) { /* ignore individual team roster error */ }
+      }
+    }
+
+    // 3d. Sync league injuries (single JSON call)
+    try {
+      const injRes = await fetch("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries");
+      if (injRes.ok) {
+        const injJson: any = await injRes.json();
+        await pool.query(`UPDATE public.players SET injury_status = NULL, injury_status_zh = NULL, injury = NULL WHERE injury_status IS NOT NULL`);
+        for (const teamBlock of injJson.injuries || []) {
+          for (const item of teamBlock.injuries || []) {
+            const name = String(item.athlete?.displayName || "").trim();
+            if (!name) continue;
+            const status = String(item.status || "Out");
+            const statusZh = INJURY_STATUS_ZH[status] || status;
+            const injObj = {
+              status,
+              status_zh: statusZh,
+              date: item.date ? String(item.date).slice(0, 10) : null,
+              type: item.details?.type ?? null,
+              detail: item.details?.detail ?? null,
+              side: item.details?.side ?? null,
+              return_date: item.details?.returnDate ?? null,
+              short_comment: item.shortComment ?? null,
+            };
+            await pool.query(
+              `UPDATE public.players SET injury_status = $2, injury_status_zh = $3, injury = $4::jsonb WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
+              [name, status, statusZh, JSON.stringify(injObj)],
+            );
+          }
+        }
+      }
+    } catch (_) { /* ignore injury fetch error */ }
 
     // 4. Recompute season averages & ranks
     await recomputeSeasonStats(season, 2);
