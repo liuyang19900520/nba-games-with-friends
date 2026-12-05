@@ -5,7 +5,7 @@ import { t, setLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
   AuthSession, loadAuthSession, startGoogleOAuth,
-  consumeGoogleOAuthCallback, signOutAuth, isSuperAdmin,
+  consumeGoogleOAuthCallback, signInWithEmail, signUpWithEmail, signOutAuth, isSuperAdmin,
 } from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
 import './index.less'
@@ -27,6 +27,10 @@ export default function Profile() {
   const [editing, setEditing] = useState(false)
   const [nameDraft, setNameDraft] = useState(profile.nickname)
   const [auth, setAuth] = useState<AuthSession | null>(() => loadAuthSession())
+  const [emailOpen, setEmailOpen] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
 
   useEffect(() => {
     consumeGoogleOAuthCallback().then((res) => {
@@ -56,6 +60,40 @@ export default function Profile() {
     signOutAuth()
     setAuth(null)
     Taro.showToast({ title: zh ? '已退出登录' : 'Signed out', icon: 'none' })
+  }
+
+  const handleEmailAuth = async (isSignUp: boolean) => {
+    if (authBusy) return
+    if (!email.trim() || password.length < 6) {
+      Taro.showToast({ title: zh ? '请输入有效邮箱和至少6位密码' : 'Enter valid email & 6+ char password', icon: 'none' })
+      return
+    }
+    setAuthBusy(true)
+    try {
+      if (isSignUp) {
+        const res = await signUpWithEmail(email, password)
+        if (res.session) {
+          setAuth(res.session)
+          setEmailOpen(false)
+          Taro.showToast({ title: zh ? '注册并登录成功' : 'Signed up!', icon: 'success' })
+        } else if (res.needConfirm) {
+          Taro.showToast({ title: zh ? '验证邮件已发送，请查收邮箱后登录' : 'Check email to confirm', icon: 'none', duration: 3500 })
+        } else if (res.error) {
+          Taro.showToast({ title: res.error, icon: 'none', duration: 3000 })
+        }
+      } else {
+        const res = await signInWithEmail(email, password)
+        if (res.session) {
+          setAuth(res.session)
+          setEmailOpen(false)
+          Taro.showToast({ title: zh ? '登录成功' : 'Signed in!', icon: 'success' })
+        } else if (res.error) {
+          Taro.showToast({ title: res.error, icon: 'none', duration: 3000 })
+        }
+      }
+    } finally {
+      setAuthBusy(false)
+    }
   }
 
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
@@ -93,15 +131,15 @@ export default function Profile() {
               )}
               <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
                 {auth?.user?.email
-                  ? `Google · ${auth.user.email}`
-                  : (zh ? '本地访客账号 · 可用 Google 注册/登录测试' : 'Local guest · Sign in with Google')}
+                  ? `${auth.user.provider || 'Auth'} · ${auth.user.email}`
+                  : (zh ? '本地访客账号 · 也可直接体验单排选阵' : 'Guest · Solo lineup available')}
               </Text>
             </View>
           </View>
         </View>
       </View>
 
-      {/* Account Binding (Supabase Google OAuth + WeChat MP + iOS Sign in with Apple) */}
+      {/* Account Binding (Supabase Google OAuth + Email + WeChat MP + iOS Sign in with Apple) */}
       <View className='pr-section card'>
         <Text className='pr-sec-t'>{zh ? '账号与登录绑定' : 'Account & Sign-in'}</Text>
         <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
@@ -112,6 +150,39 @@ export default function Profile() {
             <View className='btn sm primary'><Text>{zh ? 'Google 注册 / 登录' : 'Sign in with Google'}</Text></View>
           )}
         </View>
+        {!auth && (
+          <View style={{ padding: '8px 0' }}>
+            <View className='pr-row' style={{ borderBottom: 'none', padding: '4px 0' }} onClick={() => setEmailOpen(!emailOpen)}>
+              <Text className='pr-row-l'>{zh ? '邮箱密码登录 / 注册' : 'Email & Password'}</Text>
+              <Text className='blue small'>{emailOpen ? (zh ? '收起 ▲' : 'Hide ▲') : (zh ? '展开 ▼' : 'Open ▼')}</Text>
+            </View>
+            {emailOpen && (
+              <View style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <Input
+                  className='pr-input'
+                  placeholder={zh ? '邮箱地址' : 'Email'}
+                  value={email}
+                  onInput={(e) => setEmail(e.detail.value)}
+                />
+                <Input
+                  className='pr-input'
+                  password
+                  placeholder={zh ? '密码（至少6位）' : 'Password (6+ chars)'}
+                  value={password}
+                  onInput={(e) => setPassword(e.detail.value)}
+                />
+                <View className='row' style={{ gap: '8px' }}>
+                  <View className='btn sm primary flex1' onClick={() => handleEmailAuth(false)}>
+                    <Text>{authBusy ? '...' : (zh ? '邮箱登录' : 'Sign in')}</Text>
+                  </View>
+                  <View className='btn sm ghost flex1' onClick={() => handleEmailAuth(true)}>
+                    <Text>{authBusy ? '...' : (zh ? '新邮箱注册' : 'Sign up')}</Text>
+                  </View>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
         <View className='pr-row'>
           <Text className='pr-row-l'>{zh ? '微信账号' : 'WeChat'}</Text>
           <Text className='dim small'>{zh ? '待接入小程序 / 微信登录' : 'Not linked'}</Text>

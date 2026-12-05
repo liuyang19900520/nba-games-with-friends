@@ -965,6 +965,28 @@ async function getMatchups(req: Req): Promise<Res> {
     return { ...r, slotIds };
   });
 
+  // Solo/guest preview: allow passing ?slots=C:1,F1:2,... when no DB lineup exists yet
+  if (parsedEntries.length === 0 && !groupId && req.query.slots) {
+    const guestSlots: Partial<Record<SlotKey, number>> = {};
+    for (const part of String(req.query.slots).split(",")) {
+      const [k, v] = part.split(":");
+      if ((LINEUP_SLOT_KEYS as readonly string[]).includes(k) && isId(v)) {
+        guestSlots[k as SlotKey] = Number(v);
+        allPlayerIds.add(Number(v));
+      }
+    }
+    if (Object.keys(guestSlots).length > 0) {
+      parsedEntries.push({
+        user_id: user?.id || "guest",
+        nickname: user?.nickname || "我 (本地阵容)",
+        avatar_url: user?.avatar_url || null,
+        total_salary: 0,
+        locked: false,
+        slotIds: guestSlots,
+      });
+    }
+  }
+
   const pMap = await hydratePlayersByIds(Array.from(allPlayerIds), await currentSeason());
 
   // Fetch real games & box scores for `date`
@@ -1045,13 +1067,15 @@ async function getMatchups(req: Req): Promise<Res> {
       slotItems[k] = { player, box, score };
     }
 
+    const computedSalary = Number(e.total_salary) || Object.values(e.slotIds).reduce((s: number, pid: any) => s + (Number(pMap.get(pid)?.salary) || 0), 0);
+
     return {
       user_id: e.user_id,
       nickname: e.nickname,
       avatar_url: e.avatar_url,
-      is_me: user ? e.user_id === user.id : false,
+      is_me: user ? e.user_id === user.id : e.user_id === "guest",
       locked: e.locked,
-      salary: Number(e.total_salary) || 0,
+      salary: computedSalary,
       live_count: liveCount,
       score: Math.round(totalScore * 10) / 10,
       agg,

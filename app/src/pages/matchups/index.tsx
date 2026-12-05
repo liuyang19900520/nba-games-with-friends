@@ -43,6 +43,9 @@ export default function Matchups() {
 
   const gameDate = saved.date || TODAY
 
+  const buildSlotsQs = (s: Record<string, any>) =>
+    LINEUP_SLOTS.map((k) => (s[k.key]?.id ? `${k.key}:${s[k.key].id}` : '')).filter(Boolean).join(',')
+
   const loadAll = async (targetRoomId?: number | null) => {
     setLoading(true)
     setErr('')
@@ -53,41 +56,53 @@ export default function Matchups() {
         const list: any[] = me?.groups || []
         setGroups(list)
 
-        const inviteParam = Taro.getCurrentInstance().router?.params?.invite
-        if (inviteParam && !list.some((g) => g.invite_code?.toLowerCase() === inviteParam.toLowerCase())) {
-          try {
-            const joined = await api.joinGroup(inviteParam)
-            if (joined?.group) {
-              list.unshift(joined.group)
-              setGroups([...list])
-              activeRoomId = joined.group.id
-              Taro.showToast({ title: zh() ? `已通过邀请加入「${joined.group.name}」` : `Joined ${joined.group.name}`, icon: 'success' })
-            }
-          } catch (_) { /* ignore invalid invite */ }
+        let pendingInvite = ''
+        try { pendingInvite = String(Taro.getStorageSync('pending:invite:v1') || '') } catch (_) {}
+        const inviteParam = Taro.getCurrentInstance().router?.params?.invite || pendingInvite
+        if (inviteParam) {
+          try { Taro.removeStorageSync('pending:invite:v1') } catch (_) {}
+          if (!list.some((g) => g.invite_code?.toLowerCase() === inviteParam.toLowerCase())) {
+            try {
+              const joined = await api.joinGroup(inviteParam)
+              if (joined?.group) {
+                list.unshift(joined.group)
+                setGroups([...list])
+                activeRoomId = joined.group.id
+                Taro.showToast({ title: zh() ? `已通过邀请加入「${joined.group.name}」` : `Joined ${joined.group.name}`, icon: 'success' })
+              }
+            } catch (_) { /* ignore invalid invite */ }
+          }
         }
 
-        if (list.length) {
-          const matched = list.find((g) => g.id === activeRoomId) || list[0]
-          activeRoomId = matched.id
-          const nextRoom: RoomState = {
-            id: matched.id,
-            code: matched.invite_code,
-            name: matched.name,
-            salary_cap: Number(matched.salary_cap) || cap,
-            role: matched.role,
-            rules: matched.rules,
-          }
-          setRoom(nextRoom)
-          saveRoom(nextRoom)
-          if (matched.rules && Array.isArray(matched.rules.stats)) {
-            const norm = normalizeRules(matched.rules)
-            setRule(norm)
-            saveRule(norm)
+        if (targetRoomId === null) {
+          const soloRoom: RoomState = { id: null, code: '', name: '个人单排' }
+          setRoom(soloRoom)
+          saveRoom(soloRoom)
+          activeRoomId = null
+        } else if (list.length && activeRoomId) {
+          const matched = list.find((g) => g.id === activeRoomId)
+          if (matched) {
+            const nextRoom: RoomState = {
+              id: matched.id,
+              code: matched.invite_code,
+              name: matched.name,
+              salary_cap: Number(matched.salary_cap) || cap,
+              role: matched.role,
+              rules: matched.rules,
+            }
+            setRoom(nextRoom)
+            saveRoom(nextRoom)
+            if (matched.rules && Array.isArray(matched.rules.stats)) {
+              const norm = normalizeRules(matched.rules)
+              setRule(norm)
+              saveRule(norm)
+            }
           }
         }
       }
 
-      const data = await api.matchups(gameDate, activeRoomId || null)
+      const slotsQs = !activeRoomId ? buildSlotsQs(saved.slots || {}) : ''
+      const data = await api.matchups(gameDate, activeRoomId || null, slotsQs)
       setMatchupData(data)
     } catch (e: any) {
       setErr(e?.message || '加载失败')
@@ -398,8 +413,14 @@ export default function Matchups() {
                     ) : null}
                   </View>
 
-                  {groups.length > 1 && (
+                  {groups.length > 0 && (
                     <View className='row' style={{ gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                      <View
+                        className={'btn sm ' + (!room.id ? 'primary' : 'ghost')}
+                        onClick={() => loadAll(null)}
+                      >
+                        <Text>{zh() ? '个人单排' : 'Solo'}</Text>
+                      </View>
                       {groups.map((g) => (
                         <View
                           key={g.id}

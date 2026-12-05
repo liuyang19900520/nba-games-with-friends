@@ -103,6 +103,7 @@ export const api = {
   updateGroupRules: (id: number | string, body: { name?: string; salary_cap?: number; rules?: any }) => requestAuth('PUT', `/api/v1/groups/${id}/rules`, body),
   getLineup: (date: string, groupId?: number | null) => requestAuth('GET', `/api/v1/lineups?date=${date}${groupId ? `&group_id=${groupId}` : ''}`),
   saveLineup: (body: { date: string; group_id?: number | null; slots: Record<string, number>; locked?: boolean }) => requestAuth('PUT', '/api/v1/lineups', body),
-  matchups: (date: string, groupId?: number | null) => requestAuth('GET', `/api/v1/matchups?date=${date}${groupId ? `&group_id=${groupId}` : ''}`),
+  matchups: (date: string, groupId?: number | null, slotsQs?: string) =>
+    requestAuth('GET', `/api/v1/matchups?date=${date}${groupId ? `&group_id=${groupId}` : ''}${slotsQs ? `&slots=${encodeURIComponent(slotsQs)}` : ''}`),
   adminSync: (mode: 'live' | 'schedule' | 'full') => requestAuth('POST', '/api/v1/admin/sync', { mode }),
 }

@@ -2444,6 +2444,26 @@ async function getMatchups(req) {
     Object.values(slotIds).forEach((pid) => pid && allPlayerIds.add(pid));
     return { ...r, slotIds };
   });
+  if (parsedEntries.length === 0 && !groupId && req.query.slots) {
+    const guestSlots = {};
+    for (const part of String(req.query.slots).split(",")) {
+      const [k, v] = part.split(":");
+      if (LINEUP_SLOT_KEYS.includes(k) && isId(v)) {
+        guestSlots[k] = Number(v);
+        allPlayerIds.add(Number(v));
+      }
+    }
+    if (Object.keys(guestSlots).length > 0) {
+      parsedEntries.push({
+        user_id: user?.id || "guest",
+        nickname: user?.nickname || "\u6211 (\u672C\u5730\u9635\u5BB9)",
+        avatar_url: user?.avatar_url || null,
+        total_salary: 0,
+        locked: false,
+        slotIds: guestSlots
+      });
+    }
+  }
   const pMap = await hydratePlayersByIds(Array.from(allPlayerIds), await currentSeason());
   const pidArray = Array.from(allPlayerIds);
   const realStatsRows = pidArray.length ? await q(`
@@ -2526,13 +2546,14 @@ async function getMatchups(req) {
       agg.tov += box.tov;
       slotItems[k] = { player, box, score };
     }
+    const computedSalary = Number(e.total_salary) || Object.values(e.slotIds).reduce((s, pid) => s + (Number(pMap.get(pid)?.salary) || 0), 0);
     return {
       user_id: e.user_id,
       nickname: e.nickname,
       avatar_url: e.avatar_url,
-      is_me: user ? e.user_id === user.id : false,
+      is_me: user ? e.user_id === user.id : e.user_id === "guest",
       locked: e.locked,
-      salary: Number(e.total_salary) || 0,
+      salary: computedSalary,
       live_count: liveCount,
       score: Math.round(totalScore * 10) / 10,
       agg,

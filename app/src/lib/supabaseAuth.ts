@@ -93,6 +93,61 @@ export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSess
   }
 }
 
+function toAuthSession(accessToken: string, u: any, fallbackProvider = 'email'): AuthSession {
+  const meta = u?.user_metadata || {}
+  return {
+    access_token: accessToken,
+    user: {
+      id: u.id,
+      email: u.email,
+      name: meta.full_name || meta.name || u.email?.split('@')[0] || 'NBA 球迷',
+      avatar_url: meta.avatar_url || meta.picture,
+      provider: u.app_metadata?.provider || fallbackProvider,
+    },
+  }
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<{ session?: AuthSession; error?: string }> {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: SUPABASE_ANON_KEY },
+      body: JSON.stringify({ email: email.trim(), password }),
+    })
+    const data: any = await res.json()
+    if (!res.ok || !data?.access_token) {
+      return { error: data?.error_description || data?.msg || '邮箱或密码错误' }
+    }
+    const session = toAuthSession(data.access_token, data.user, 'email')
+    saveAuthSession(session)
+    return { session }
+  } catch (e: any) {
+    return { error: e?.message || '网络错误' }
+  }
+}
+
+export async function signUpWithEmail(email: string, password: string): Promise<{ session?: AuthSession; needConfirm?: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: SUPABASE_ANON_KEY },
+      body: JSON.stringify({ email: email.trim(), password }),
+    })
+    const data: any = await res.json()
+    if (!res.ok) {
+      return { error: data?.error_description || data?.msg || '注册失败' }
+    }
+    if (data?.access_token && data?.user) {
+      const session = toAuthSession(data.access_token, data.user, 'email')
+      saveAuthSession(session)
+      return { session }
+    }
+    return { needConfirm: true }
+  } catch (e: any) {
+    return { error: e?.message || '网络错误' }
+  }
+}
+
 export function signOutAuth() {
   saveAuthSession(null)
 }

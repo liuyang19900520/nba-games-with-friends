@@ -109,6 +109,14 @@ async function main() {
     upcomingDate = pre?.date || today;
   });
 
+  await test('GET /api/v1/matchups?slots=... works without room or login (solo guest mode)', async () => {
+    const sample = allPlayers.slice(0, 5);
+    assert(sample.length === 5, 'Need 5 players');
+    const slotsQs = `C:${sample[0].id},F1:${sample[1].id},F2:${sample[2].id},G1:${sample[3].id},G2:${sample[4].id}`;
+    const { status, data } = await req(`/api/v1/matchups?date=${upcomingDate}&slots=${encodeURIComponent(slotsQs)}`);
+    assert(status === 200 && data?.entries?.length === 1 && data.entries[0].is_me === true, `Solo guest matchups failed: ${status} ${JSON.stringify(data)}`);
+  });
+
   // 2. Auth Guard Tests (unauthenticated must be 401)
   for (const [method, path] of [
     ['GET', '/api/v1/me'],
