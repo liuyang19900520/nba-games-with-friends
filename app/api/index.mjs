@@ -1340,91 +1340,116 @@ async function run(argv = process.argv.slice(2)) {
         items++;
       }
     }
-    const pGames = await provider.fetchGames(fromDate, toDate);
-    for (const g of pGames) {
-      const home = findTeamByAbbr(g.homeAbbr);
-      const away = findTeamByAbbr(g.awayAbbr);
-      if (!home || !away) continue;
-      const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
-      let detail = { box: [] };
-      if (g.state !== "pre") {
-        detail = await provider.fetchGameDetail(g.externalId);
-      }
-      const merged = { ...g, ...detail.game || {} };
-      await upsert("games", ["id"], {
-        id: gameId,
-        season: merged.season,
-        season_type: merged.seasonType,
-        game_date: merged.gameDate,
-        start_time: merged.startTime,
-        home_team_id: home.id,
-        away_team_id: away.id,
-        state: merged.state,
-        status: merged.status,
-        status_zh: merged.state === "final" ? "\u5DF2\u7ED3\u675F" : merged.state === "in" ? "\u8FDB\u884C\u4E2D" : "\u672A\u5F00\u59CB",
-        status_detail: merged.statusDetail ?? null,
-        period: merged.period ?? 0,
-        clock: merged.clock ?? null,
-        home_score: merged.homeScore ?? 0,
-        away_score: merged.awayScore ?? 0,
-        home_record: merged.homeRecord ?? null,
-        away_record: merged.awayRecord ?? null,
-        linescores: merged.linescores ?? {},
-        leaders: merged.leaders ?? {},
-        team_stats: merged.teamStats ?? [],
-        plays: merged.plays ?? [],
-        win_probability: merged.winProbability ?? [],
-        meta: merged.meta ?? {}
-      });
-      items++;
-      if (detail.box.length > 0) {
-        const discovered = await provider.fetchPlayers();
-        const byExt = new Map(discovered.map((p) => [p.externalId, p]));
-        for (const s of detail.box) {
-          const tm = findTeamByAbbr(s.teamAbbr);
-          const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
-          const dPl = byExt.get(s.playerExternalId);
-          if (dPl) {
-            await upsert("players", ["id"], {
-              id: pid,
-              name: dPl.name,
-              name_zh: dPl.nameZh ?? null,
-              short_name: dPl.shortName ?? null,
-              team_id: tm?.id ?? null,
-              position: dPl.position ?? null,
-              position_zh: dPl.position ? POSITION_ZH[dPl.position] ?? null : null,
-              pos_group: posGroup(dPl.position),
-              is_active: true,
-              bio: dPl.bio ?? {}
+    const forceDetail = argv.includes("--force");
+    const withPlays = argv.includes("--with-plays");
+    const existingFinal = /* @__PURE__ */ new Set();
+    if (!forceDetail) {
+      const finRows = await query(
+        `SELECT g.id FROM public.games g WHERE g.game_date >= $1::date AND g.game_date <= $2::date AND g.state = 'final'
+         AND EXISTS (SELECT 1 FROM public.player_game_stats s WHERE s.game_id = g.id)`,
+        [fromDate, toDate]
+      );
+      for (const r of finRows) existingFinal.add(Number(r.id));
+    }
+    const chunks = [];
+    let cur = /* @__PURE__ */ new Date(`${fromDate}T00:00:00Z`);
+    const endD = /* @__PURE__ */ new Date(`${toDate}T00:00:00Z`);
+    while (cur <= endD) {
+      const cFrom = cur.toISOString().slice(0, 10);
+      const cEnd = new Date(Math.min(endD.getTime(), cur.getTime() + 9 * 864e5));
+      chunks.push([cFrom, cEnd.toISOString().slice(0, 10)]);
+      cur = new Date(cEnd.getTime() + 864e5);
+    }
+    for (const [cFrom, cTo] of chunks) {
+      const pGames = await provider.fetchGames(cFrom, cTo);
+      for (const g of pGames) {
+        const home = findTeamByAbbr(g.homeAbbr);
+        const away = findTeamByAbbr(g.awayAbbr);
+        if (!home || !away) continue;
+        const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
+        if (g.state === "final" && existingFinal.has(gameId)) {
+          continue;
+        }
+        let detail = { box: [] };
+        if (g.state !== "pre") {
+          detail = await provider.fetchGameDetail(g.externalId);
+        }
+        const merged = { ...g, ...detail.game || {} };
+        await upsert("games", ["id"], {
+          id: gameId,
+          season: merged.season,
+          season_type: merged.seasonType,
+          game_date: merged.gameDate,
+          start_time: merged.startTime,
+          home_team_id: home.id,
+          away_team_id: away.id,
+          state: merged.state,
+          status: merged.status,
+          status_zh: merged.state === "final" ? "\u5DF2\u7ED3\u675F" : merged.state === "in" ? "\u8FDB\u884C\u4E2D" : "\u672A\u5F00\u59CB",
+          status_detail: merged.statusDetail ?? null,
+          period: merged.period ?? 0,
+          clock: merged.clock ?? null,
+          home_score: merged.homeScore ?? 0,
+          away_score: merged.awayScore ?? 0,
+          home_record: merged.homeRecord ?? null,
+          away_record: merged.awayRecord ?? null,
+          linescores: merged.linescores ?? {},
+          leaders: merged.leaders ?? {},
+          team_stats: merged.teamStats ?? [],
+          plays: withPlays ? merged.plays ?? [] : [],
+          win_probability: merged.winProbability ?? [],
+          meta: merged.meta ?? {}
+        });
+        items++;
+        if (detail.box.length > 0) {
+          const discovered = await provider.fetchPlayers();
+          const byExt = new Map(discovered.map((p) => [p.externalId, p]));
+          for (const s of detail.box) {
+            const tm = findTeamByAbbr(s.teamAbbr);
+            const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
+            const dPl = byExt.get(s.playerExternalId);
+            if (dPl) {
+              await upsert("players", ["id"], {
+                id: pid,
+                name: dPl.name,
+                name_zh: dPl.nameZh ?? null,
+                short_name: dPl.shortName ?? null,
+                team_id: tm?.id ?? null,
+                position: dPl.position ?? null,
+                position_zh: dPl.position ? POSITION_ZH[dPl.position] ?? null : null,
+                pos_group: posGroup(dPl.position),
+                is_active: true,
+                bio: dPl.bio ?? {}
+              });
+            }
+            if (!tm) continue;
+            await upsert("player_game_stats", ["game_id", "player_id"], {
+              game_id: gameId,
+              player_id: pid,
+              team_id: tm.id,
+              starter: s.starter,
+              dnp: s.dnp,
+              dnp_reason: s.dnpReason ?? null,
+              minutes: s.minutes,
+              pts: s.pts,
+              reb: s.reb,
+              oreb: s.oreb,
+              dreb: s.dreb,
+              ast: s.ast,
+              stl: s.stl,
+              blk: s.blk,
+              tov: s.tov,
+              pf: s.pf,
+              fgm: s.fgm,
+              fga: s.fga,
+              fg3m: s.fg3m,
+              fg3a: s.fg3a,
+              ftm: s.ftm,
+              fta: s.fta,
+              plus_minus: s.plusMinus
             });
+            items++;
           }
-          if (!tm) continue;
-          await upsert("player_game_stats", ["game_id", "player_id"], {
-            game_id: gameId,
-            player_id: pid,
-            team_id: tm.id,
-            starter: s.starter,
-            dnp: s.dnp,
-            dnp_reason: s.dnpReason ?? null,
-            minutes: s.minutes,
-            pts: s.pts,
-            reb: s.reb,
-            oreb: s.oreb,
-            dreb: s.dreb,
-            ast: s.ast,
-            stl: s.stl,
-            blk: s.blk,
-            tov: s.tov,
-            pf: s.pf,
-            fgm: s.fgm,
-            fga: s.fga,
-            fg3m: s.fg3m,
-            fg3a: s.fg3a,
-            ftm: s.ftm,
-            fta: s.fta,
-            plus_minus: s.plusMinus
-          });
-          items++;
         }
       }
     }
@@ -2209,10 +2234,26 @@ async function adminSyncStatus(req) {
     ORDER BY started_at DESC
     LIMIT 30
   `);
+  const [dbSize] = await q(`
+    SELECT pg_database_size(current_database())::bigint AS db_bytes,
+           pg_total_relation_size('public.games')::bigint AS games_bytes,
+           pg_total_relation_size('public.player_game_stats')::bigint AS pgs_bytes,
+           pg_total_relation_size('public.players')::bigint AS players_bytes
+  `);
+  const toMb = (b) => Math.round(Number(b || 0) / (1024 * 1024) * 10) / 10;
+  const dbMb = toMb(dbSize?.db_bytes || 0);
   return json(200, {
     admin_email: auth.email,
     today_et: today,
     counts,
+    db_usage: {
+      db_mb: dbMb,
+      limit_mb: 500,
+      pct: Math.round(dbMb / 500 * 1e3) / 10,
+      games_mb: toMb(dbSize?.games_bytes || 0),
+      player_game_stats_mb: toMb(dbSize?.pgs_bytes || 0),
+      players_mb: toMb(dbSize?.players_bytes || 0)
+    },
     upcoming_by_date: upcoming,
     recent_runs: runs
   }, "no-store");

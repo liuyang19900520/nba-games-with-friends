@@ -117,6 +117,14 @@ export default function AdminSync() {
         <View className='card adm-stat'><Text className='dim small'>有场均数据</Text><Text className='adm-v blue'>{c.players_with_stats ?? '—'}</Text></View>
         <View className='card adm-stat'><Text className='dim small'>未开赛赛程</Text><Text className='adm-v orange'>{c.games_scheduled ?? '—'}</Text></View>
         <View className='card adm-stat'><Text className='dim small'>已完赛 / Box</Text><Text className='adm-v'>{c.games_final ?? '—'} / {c.player_game_stats ?? '—'}</Text></View>
+        <View className='card adm-stat'>
+          <Text className='dim small'>Supabase 容量</Text>
+          <Text className='adm-v blue'>{data?.db_usage ? `${data.db_usage.db_mb} / 500 MB` : '—'}</Text>
+        </View>
+        <View className='card adm-stat'>
+          <Text className='dim small'>比赛/统计表</Text>
+          <Text className='adm-v'>{data?.db_usage ? `${data.db_usage.games_mb}M / ${data.db_usage.player_game_stats_mb}M` : '—'}</Text>
+        </View>
       </View>
 
       <View className='card adm-sec'>

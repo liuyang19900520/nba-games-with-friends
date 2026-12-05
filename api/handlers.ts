@@ -686,11 +686,27 @@ async function adminSyncStatus(req: Req): Promise<Res> {
     ORDER BY started_at DESC
     LIMIT 30
   `);
+  const [dbSize] = await q(`
+    SELECT pg_database_size(current_database())::bigint AS db_bytes,
+           pg_total_relation_size('public.games')::bigint AS games_bytes,
+           pg_total_relation_size('public.player_game_stats')::bigint AS pgs_bytes,
+           pg_total_relation_size('public.players')::bigint AS players_bytes
+  `);
+  const toMb = (b: number) => Math.round((Number(b || 0) / (1024 * 1024)) * 10) / 10;
+  const dbMb = toMb(dbSize?.db_bytes || 0);
 
   return json(200, {
     admin_email: auth.email,
     today_et: today,
     counts,
+    db_usage: {
+      db_mb: dbMb,
+      limit_mb: 500,
+      pct: Math.round((dbMb / 500) * 1000) / 10,
+      games_mb: toMb(dbSize?.games_bytes || 0),
+      player_game_stats_mb: toMb(dbSize?.pgs_bytes || 0),
+      players_mb: toMb(dbSize?.players_bytes || 0),
+    },
     upcoming_by_date: upcoming,
     recent_runs: runs,
   }, "no-store");

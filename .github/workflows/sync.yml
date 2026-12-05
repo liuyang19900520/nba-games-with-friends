@@ -4,14 +4,18 @@ on:
   schedule:
     # Every 15 min during US evening / live NBA game window (UTC 23:00-07:59)
     - cron: '*/15 0-7,23 * * *'
-    # Daily schedule + standings + injuries refresh at 12:00 UTC (07:00 ET)
+    # Daily schedule + standings + injuries + season averages refresh at 12:00 UTC (07:00 ET)
     - cron: '0 12 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Sync mode: live (games-only) or full (teams+players+schedule)'
+        description: 'Sync mode: live | daily | backfill'
         required: false
         default: 'live'
+      from_date:
+        description: 'Backfill start date YYYY-MM-DD (used when mode=backfill)'
+        required: false
+        default: '2026-10-20'
 
 jobs:
   sync:
@@ -42,7 +46,11 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "full" ] || [ "${{ github.event.schedule }}" = "0 12 * * *" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "backfill" ]; then
+            FROM_D="${{ github.event.inputs.from_date || '2026-10-20' }}"
+            TODAY=$(TZ=America/New_York date +%F)
+            npx tsx sync/src/sync.ts --provider=hupu --from="$FROM_D" --to="$TODAY" --enrich=0
+          elif [ "${{ github.event.inputs.mode }}" = "daily" ] || [ "${{ github.event.schedule }}" = "0 12 * * *" ]; then
             npx tsx sync/src/sync.ts --provider=hupu --days-back=1 --ahead=7
           else
             npx tsx sync/src/sync.ts --provider=hupu --games-only --days-back=1 --ahead=1

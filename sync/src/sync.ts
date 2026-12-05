@@ -145,47 +145,74 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
       }
     }
 
-    // 3. Games + Box Scores
-    const pGames = await provider.fetchGames(fromDate, toDate);
-    for (const g of pGames) {
-      const home = findTeamByAbbr(g.homeAbbr);
-      const away = findTeamByAbbr(g.awayAbbr);
-      if (!home || !away) continue;
-      const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
+    // 3. Games + Box Scores (chunked in 10-day windows so long backfills work cleanly)
+    const forceDetail = argv.includes("--force");
+    const withPlays = argv.includes("--with-plays");
+    const existingFinal = new Set<number>();
+    if (!forceDetail) {
+      const finRows = await query<{ id: number }>(
+        `SELECT g.id FROM public.games g WHERE g.game_date >= $1::date AND g.game_date <= $2::date AND g.state = 'final'
+         AND EXISTS (SELECT 1 FROM public.player_game_stats s WHERE s.game_id = g.id)`,
+        [fromDate, toDate],
+      );
+      for (const r of finRows) existingFinal.add(Number(r.id));
+    }
 
-      let detail: Awaited<ReturnType<DataProvider["fetchGameDetail"]>> = { box: [] };
-      if (g.state !== "pre") {
-        detail = await provider.fetchGameDetail(g.externalId);
-      }
-      const merged = { ...g, ...(detail.game || {}) };
-      await upsert("games", ["id"], {
-        id: gameId,
-        season: merged.season,
-        season_type: merged.seasonType,
-        game_date: merged.gameDate,
-        start_time: merged.startTime,
-        home_team_id: home.id,
-        away_team_id: away.id,
-        state: merged.state,
-        status: merged.status,
-        status_zh: merged.state === "final" ? "已结束" : merged.state === "in" ? "进行中" : "未开始",
-        status_detail: merged.statusDetail ?? null,
-        period: merged.period ?? 0,
-        clock: merged.clock ?? null,
-        home_score: merged.homeScore ?? 0,
-        away_score: merged.awayScore ?? 0,
-        home_record: merged.homeRecord ?? null,
-        away_record: merged.awayRecord ?? null,
-        linescores: merged.linescores ?? {},
-        leaders: merged.leaders ?? {},
-        team_stats: merged.teamStats ?? [],
-        plays: merged.plays ?? [],
-        win_probability: merged.winProbability ?? [],
-        meta: merged.meta ?? {},
-      });
-      items++;
+    const chunks: [string, string][] = [];
+    let cur = new Date(`${fromDate}T00:00:00Z`);
+    const endD = new Date(`${toDate}T00:00:00Z`);
+    while (cur <= endD) {
+      const cFrom = cur.toISOString().slice(0, 10);
+      const cEnd = new Date(Math.min(endD.getTime(), cur.getTime() + 9 * 86_400_000));
+      chunks.push([cFrom, cEnd.toISOString().slice(0, 10)]);
+      cur = new Date(cEnd.getTime() + 86_400_000);
+    }
 
-      if (detail.box.length > 0) {
+    for (const [cFrom, cTo] of chunks) {
+      const pGames = await provider.fetchGames(cFrom, cTo);
+      for (const g of pGames) {
+        const home = findTeamByAbbr(g.homeAbbr);
+        const away = findTeamByAbbr(g.awayAbbr);
+        if (!home || !away) continue;
+        const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
+
+        if (g.state === "final" && existingFinal.has(gameId)) {
+          continue;
+        }
+
+        let detail: Awaited<ReturnType<DataProvider["fetchGameDetail"]>> = { box: [] };
+        if (g.state !== "pre") {
+          detail = await provider.fetchGameDetail(g.externalId);
+        }
+        const merged = { ...g, ...(detail.game || {}) };
+        await upsert("games", ["id"], {
+          id: gameId,
+          season: merged.season,
+          season_type: merged.seasonType,
+          game_date: merged.gameDate,
+          start_time: merged.startTime,
+          home_team_id: home.id,
+          away_team_id: away.id,
+          state: merged.state,
+          status: merged.status,
+          status_zh: merged.state === "final" ? "已结束" : merged.state === "in" ? "进行中" : "未开始",
+          status_detail: merged.statusDetail ?? null,
+          period: merged.period ?? 0,
+          clock: merged.clock ?? null,
+          home_score: merged.homeScore ?? 0,
+          away_score: merged.awayScore ?? 0,
+          home_record: merged.homeRecord ?? null,
+          away_record: merged.awayRecord ?? null,
+          linescores: merged.linescores ?? {},
+          leaders: merged.leaders ?? {},
+          team_stats: merged.teamStats ?? [],
+          plays: withPlays ? (merged.plays ?? []) : [],
+          win_probability: merged.winProbability ?? [],
+          meta: merged.meta ?? {},
+        });
+        items++;
+
+        if (detail.box.length > 0) {
         const discovered = await provider.fetchPlayers();
         const byExt = new Map(discovered.map((p) => [p.externalId, p]));
         for (const s of detail.box) {
@@ -223,6 +250,7 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
           items++;
         }
       }
+    }
     }
 
     // 3b. Enrich missing/hotlinked player headshots & bios (rate-limited batch)
