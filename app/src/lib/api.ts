@@ -5,6 +5,7 @@
 //               H5: same origin (lazy-loaded per path). weapp: fetched from the deployed H5 site (2MB package limit).
 // Cache: in-memory + Taro storage (stale-while-revalidate-ish TTL).
 import Taro from '@tarojs/taro'
+import { loadAuthSession } from './supabaseAuth'
 
 const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 const MODE = process.env.TARO_APP_API_MODE || 'request'
@@ -46,6 +47,22 @@ async function transport(path: string): Promise<any> {
   return r.data
 }
 
+/** Authenticated request (no local cache). */
+export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: any): Promise<T> {
+  const session = loadAuthSession()
+  const header: Record<string, string> = { 'content-type': 'application/json' }
+  if (session?.access_token) header.Authorization = `Bearer ${session.access_token}`
+  const r = await Taro.request({
+    url: BASE + path,
+    method,
+    data,
+    header,
+    timeout: 30000,
+  })
+  if (r.statusCode >= 400) throw new ApiError(r.statusCode, (r.data as any)?.error?.message || `HTTP ${r.statusCode}`)
+  return r.data as T
+}
+
 /** GET with cache. ttl seconds (default 60). */
 export async function get<T = any>(path: string, ttl = 60): Promise<T> {
   const now = Date.now()
@@ -80,4 +97,12 @@ export const api = {
   leadersAll: (season: number, type: number, kind: string) => get(`/api/v1/leaders?season=${season}&season_type=${type}&type=${kind}`, 300),
   leaders: (season: number, type: number, category: string, limit = 30) => get(`/api/v1/leaders?season=${season}&season_type=${type}&category=${category}&limit=${limit}`, 300),
   injuries: () => get('/api/v1/injuries', 300),
+  me: () => requestAuth('GET', '/api/v1/me'),
+  createGroup: (body: { name: string; salary_cap?: number; rules?: any }) => requestAuth('POST', '/api/v1/groups', body),
+  joinGroup: (code: string) => requestAuth('POST', '/api/v1/groups/join', { code }),
+  updateGroupRules: (id: number | string, body: { name?: string; salary_cap?: number; rules?: any }) => requestAuth('PUT', `/api/v1/groups/${id}/rules`, body),
+  getLineup: (date: string, groupId?: number | null) => requestAuth('GET', `/api/v1/lineups?date=${date}${groupId ? `&group_id=${groupId}` : ''}`),
+  saveLineup: (body: { date: string; group_id?: number | null; slots: Record<string, number>; locked?: boolean }) => requestAuth('PUT', '/api/v1/lineups', body),
+  matchups: (date: string, groupId?: number | null) => requestAuth('GET', `/api/v1/matchups?date=${date}${groupId ? `&group_id=${groupId}` : ''}`),
+  adminSync: (mode: 'live' | 'schedule' | 'full') => requestAuth('POST', '/api/v1/admin/sync', { mode }),
 }

@@ -1,21 +1,22 @@
-// Matchups — Step 2 & Step 3 of core gameplay (Unified with PR #31 FantasyRules):
-//  - My Starting 5: today's full box-score stats + calcFantasyScore calculation & breakdown
-//  - Friends Room PK: leaderboard + click any friend for 5v5 slot-by-slot head-to-head comparison
-//  - Rules Tab: switch presets, tweak weights, or open full 17-stat editor (/pages/fantasy/index)
+// Matchups — Step 2 & Step 3 of core gameplay:
+//  - My Starting 5: real daily box-score stats from player_game_stats + FantasyRules breakdown
+//  - Friends Room PK: real room leaderboard + 5v5 slot-by-slot head-to-head comparison
+//  - Rules Tab: switch presets or tweak weights (persisted to room when owner)
 import { View, Text, Input } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
-import { useFetch, useTabPage, go } from '../../lib/hooks'
+import { useTabPage, go } from '../../lib/hooks'
 import { etToday, money } from '../../lib/fmt'
 import { headshotOf } from '../../lib/teams'
 import { fullName, tableName } from '../../lib/names'
-import { FantasyRules } from '../../lib/fantasy'
+import { FantasyRules, normalizeRules } from '../../lib/fantasy'
+import { loadAuthSession, startGoogleOAuth } from '../../lib/supabaseAuth'
 import {
   LINEUP_SLOTS, RULE_PRESETS,
-  loadLineup, saveLineup, loadCap, loadRule, saveRule, loadRoom, saveRoom,
-  formatRuleFormula, getPlayerDailyBox, calcPlayerScore, buildAutoLineup, buildMockFriends,
+  loadLineup, loadCap, loadRule, saveRule, loadRoom, saveRoom, RoomState,
+  formatRuleFormula, calcPlayerScore,
 } from '../../lib/scoring'
 import { Loader, Seg, Img } from '../../components/ui'
 import BottomNav from '../../components/BottomNav'
@@ -26,14 +27,78 @@ const zh = () => getLang() === 'zh'
 
 export default function Matchups() {
   useTabPage('matchups')
+  const auth = useMemo(() => loadAuthSession(), [])
   const [tab, setTab] = useState<'my5' | 'friends' | 'rules'>('my5')
   const [saved, setSaved] = useState(() => loadLineup())
   const [cap] = useState(() => loadCap())
   const [rule, setRule] = useState<FantasyRules>(() => loadRule())
-  const [room, setRoom] = useState(() => loadRoom())
+  const [room, setRoom] = useState<RoomState>(() => loadRoom())
+  const [groups, setGroups] = useState<any[]>([])
+  const [matchupData, setMatchupData] = useState<any>(null)
+  const [loading, setLoading] = useState(false)
+  const [err, setErr] = useState('')
   const [joinCode, setJoinCode] = useState('')
-  const [tick, setTick] = useState(0)
-  const [selectedFriendId, setSelectedFriendId] = useState('f1')
+  const [newRoomName, setNewRoomName] = useState('')
+  const [selectedUserId, setSelectedUserId] = useState('')
+
+  const gameDate = saved.date || TODAY
+
+  const loadAll = async (targetRoomId?: number | null) => {
+    setLoading(true)
+    setErr('')
+    try {
+      let activeRoomId = targetRoomId !== undefined ? targetRoomId : room.id
+      if (auth?.access_token) {
+        const me = await api.me()
+        const list: any[] = me?.groups || []
+        setGroups(list)
+
+        const inviteParam = Taro.getCurrentInstance().router?.params?.invite
+        if (inviteParam && !list.some((g) => g.invite_code?.toLowerCase() === inviteParam.toLowerCase())) {
+          try {
+            const joined = await api.joinGroup(inviteParam)
+            if (joined?.group) {
+              list.unshift(joined.group)
+              setGroups([...list])
+              activeRoomId = joined.group.id
+              Taro.showToast({ title: zh() ? `已通过邀请加入「${joined.group.name}」` : `Joined ${joined.group.name}`, icon: 'success' })
+            }
+          } catch (_) { /* ignore invalid invite */ }
+        }
+
+        if (list.length) {
+          const matched = list.find((g) => g.id === activeRoomId) || list[0]
+          activeRoomId = matched.id
+          const nextRoom: RoomState = {
+            id: matched.id,
+            code: matched.invite_code,
+            name: matched.name,
+            salary_cap: Number(matched.salary_cap) || cap,
+            role: matched.role,
+            rules: matched.rules,
+          }
+          setRoom(nextRoom)
+          saveRoom(nextRoom)
+          if (matched.rules && Array.isArray(matched.rules.stats)) {
+            const norm = normalizeRules(matched.rules)
+            setRule(norm)
+            saveRule(norm)
+          }
+        }
+      }
+
+      const data = await api.matchups(gameDate, activeRoomId || null)
+      setMatchupData(data)
+    } catch (e: any) {
+      setErr(e?.message || '加载失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadAll()
+  }, [gameDate, auth?.access_token])
 
   useDidShow(() => {
     setSaved(loadLineup())
@@ -41,26 +106,50 @@ export default function Matchups() {
     setRoom(loadRoom())
   })
 
-  const playersQ = useFetch(() => api.allPlayers(), [])
-  const allPlayers = playersQ.data?.players || []
-  const gameDate = saved.date || TODAY
+  const entries: any[] = matchupData?.entries || []
+  const myEntry = entries.find((e) => e.is_me) || null
+  const oppEntry = entries.find((e) => e.user_id === selectedUserId && !e.is_me) || entries.find((e) => !e.is_me) || null
 
-  const mySlots = saved.slots || {}
-  const myPicked = LINEUP_SLOTS.map((s) => mySlots[s.key]).filter(Boolean)
-  const hasLineup = myPicked.length > 0
+  const localSlots = saved.slots || {}
+  const localPicked = LINEUP_SLOTS.map((s) => localSlots[s.key]).filter(Boolean)
+  const hasLineup = !!myEntry || localPicked.length > 0
 
-  const handleDemoFill = () => {
-    if (!allPlayers.length) return
-    const auto = buildAutoLineup(allPlayers, cap, 0)
-    const next = { date: TODAY, locked: true, slots: auto }
-    saveLineup(next)
-    setSaved(next)
-    Taro.showToast({ title: zh() ? '已生成并锁定演示 5 人阵容' : 'Demo 5-player lineup locked', icon: 'none' })
-  }
+  const myRows = useMemo(() => {
+    if (myEntry) {
+      return LINEUP_SLOTS.map((s) => {
+        const item = myEntry.slot_items?.[s.key]
+        if (!item) return { slot: s, player: null, box: null, score: null }
+        return { slot: s, player: item.player, box: item.box, score: item.score }
+      })
+    }
+    return LINEUP_SLOTS.map((s) => {
+      const p = localSlots[s.key]
+      if (!p) return { slot: s, player: null, box: null, score: null }
+      const box = {
+        min: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fg3m: 0, fg: '0/0',
+        status: 'pre' as const, statusText: auth ? '未锁阵同步' : '本地草稿（登录后实时计分）',
+      }
+      return { slot: s, player: p, box, score: calcPlayerScore(box, rule) }
+    })
+  }, [myEntry, localSlots, rule, auth])
 
-  const applyRule = (r: FantasyRules) => {
+  const myTotalScore = myEntry ? Number(myEntry.score) || 0 : 0
+  const myTotalSalary = myEntry ? Number(myEntry.salary) || 0 : localPicked.reduce((acc, p) => acc + (Number(p?.salary) || 0), 0)
+  const myAgg = myEntry?.agg || { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 }
+  const myRank = myEntry ? Math.max(1, entries.findIndex((e) => e.is_me) + 1) : 1
+
+  const applyRule = async (r: FantasyRules) => {
     setRule(r)
     saveRule(r)
+    if (room.id && room.role === 'owner' && auth?.access_token) {
+      try {
+        await api.updateGroupRules(room.id, { rules: r })
+        Taro.showToast({ title: zh() ? '已同步房间计分规则' : 'Room rules updated', icon: 'success' })
+        await loadAll(room.id)
+      } catch (e: any) {
+        Taro.showToast({ title: e?.message || '规则保存失败', icon: 'none' })
+      }
+    }
   }
 
   const getWeight = (key: string) => rule.stats.find((s) => s.key === key)?.weight ?? 0
@@ -75,77 +164,54 @@ export default function Matchups() {
 
   const activePreset = RULE_PRESETS.find((p) => formatRuleFormula(p.rules) === formatRuleFormula(rule))
 
-  // Compute My Starting 5 daily box scores & rule scores
-  const myRows = useMemo(() => {
-    return LINEUP_SLOTS.map((s) => {
-      const p = mySlots[s.key]
-      if (!p) return { slot: s, player: null, box: null, score: null }
-      const box = getPlayerDailyBox(p, gameDate, tick)
-      const score = calcPlayerScore(box, rule)
-      return { slot: s, player: p, box, score }
-    })
-  }, [mySlots, gameDate, tick, rule])
-
-  const myTotalScore = Math.round(myRows.reduce((acc, r) => acc + (r.score?.total || 0), 0) * 10) / 10
-  const myTotalSalary = myPicked.reduce((acc, p) => acc + (Number(p?.salary) || 0), 0)
-  const myAgg = myRows.reduce(
-    (acc, r) => {
-      if (r.box) {
-        acc.pts += r.box.pts; acc.reb += r.box.reb; acc.ast += r.box.ast
-        acc.stl += r.box.stl; acc.blk += r.box.blk; acc.tov += r.box.tov
-      }
-      return acc
-    },
-    { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 }
-  )
-
-  const friends = useMemo(() => buildMockFriends(allPlayers, cap), [allPlayers, cap])
-
-  const leaderboard = useMemo(() => {
-    const calcEntry = (id: string, name: string, isMe: boolean, badge: string, liveCount: number, slots: any) => {
-      let score = 0
-      let salary = 0
-      const agg = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 }
-      const slotItems: Record<string, { player: any; box: any; score: any }> = {}
-      LINEUP_SLOTS.forEach((s) => {
-        const p = slots[s.key]
-        if (p) {
-          salary += Number(p.salary) || 0
-          const box = getPlayerDailyBox(p, gameDate, tick)
-          const sc = calcPlayerScore(box, rule)
-          score += sc.total
-          agg.pts += box.pts; agg.reb += box.reb; agg.ast += box.ast
-          agg.stl += box.stl; agg.blk += box.blk; agg.tov += box.tov
-          slotItems[s.key] = { player: p, box, score: sc }
-        }
-      })
-      return { id, name, isMe, badge, liveCount, score: Math.round(score * 10) / 10, salary, agg, slotItems }
-    }
-
-    const list = [
-      calcEntry('me', zh() ? '你 (我的首发)' : 'You', true, saved.locked ? (zh() ? '已锁阵' : 'Locked') : (zh() ? '未锁阵' : 'Draft'), 3, mySlots),
-      ...friends.map((f) => calcEntry(f.id, f.name, false, zh() ? f.badgeZh : f.badgeEn, f.liveCount, f.slots)),
-    ]
-    return list.sort((a, b) => b.score - a.score)
-  }, [friends, mySlots, saved.locked, gameDate, tick, rule])
-
-  const myRank = Math.max(1, leaderboard.findIndex((e) => e.isMe) + 1)
-  const myEntry = leaderboard.find((e) => e.isMe)
-  const oppEntry = leaderboard.find((e) => e.id === selectedFriendId) || leaderboard.find((e) => !e.isMe)
-
   const handleCopyInvite = () => {
-    const txt = `${zh() ? '来「' + room.name + '」和我比拼今日 NBA 5人阵容！房间口令：#' : 'Join my NBA room #'}${room.code}`
-    Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制房间口令' : 'Room code copied', icon: 'none' })).catch(() => {})
+    if (!room.code) return
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://nba-v2.vercel.app'
+    const link = `${origin}/#/pages/matchups/index?invite=${room.code}`
+    const txt = zh()
+      ? `来「${room.name}」和我比拼今日 NBA 5人阵容！房间口令：#${room.code}\n${link}`
+      : `Join my NBA room #${room.code}: ${link}`
+    Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制邀请口令与链接' : 'Invite copied', icon: 'none' })).catch(() => {})
   }
 
-  const handleSwitchRoom = () => {
+  const handleCreateRoom = async () => {
+    if (!auth?.access_token) {
+      startGoogleOAuth()
+      return
+    }
+    try {
+      const res = await api.createGroup({ name: newRoomName.trim() || `${auth.user.name || 'NBA'} 的老友局`, salary_cap: cap, rules: rule })
+      const g = res.group
+      const nextRoom: RoomState = { id: g.id, code: g.invite_code, name: g.name, salary_cap: Number(g.salary_cap), role: 'owner', rules: g.rules }
+      setRoom(nextRoom)
+      saveRoom(nextRoom)
+      setNewRoomName('')
+      Taro.showToast({ title: zh() ? `已创建房间 #${g.invite_code}` : `Created #${g.invite_code}`, icon: 'success' })
+      await loadAll(g.id)
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || '创建失败', icon: 'none' })
+    }
+  }
+
+  const handleJoinRoom = async () => {
+    if (!auth?.access_token) {
+      startGoogleOAuth()
+      return
+    }
     const code = joinCode.trim().replace(/^#/, '')
     if (!code) return
-    const next = { code, name: zh() ? `好友局 #${code}` : `Room #${code}` }
-    setRoom(next)
-    saveRoom(next)
-    setJoinCode('')
-    Taro.showToast({ title: zh() ? `已进入房间 #${code}` : `Joined #${code}`, icon: 'none' })
+    try {
+      const res = await api.joinGroup(code)
+      const g = res.group
+      const nextRoom: RoomState = { id: g.id, code: g.invite_code, name: g.name, salary_cap: Number(g.salary_cap), role: g.role, rules: g.rules }
+      setRoom(nextRoom)
+      saveRoom(nextRoom)
+      setJoinCode('')
+      Taro.showToast({ title: zh() ? `已加入房间「${g.name}」` : `Joined ${g.name}`, icon: 'success' })
+      await loadAll(g.id)
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || '加入失败', icon: 'none' })
+    }
   }
 
   return (
@@ -155,11 +221,11 @@ export default function Matchups() {
           <View>
             <Text className='h-title'>{zh() ? '赛日计分与好友对战' : 'Matchups & Scoring'}</Text>
             <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-              🏀 {room.name} #{room.code} · {gameDate}
+              🏀 {room.name}{room.code ? ` #${room.code}` : ''} · {gameDate}
             </Text>
           </View>
-          <View className='btn sm ghost' onClick={() => setTick((x) => x + 1)}>
-            {zh() ? '↻ 模拟刷新赛况' : '↻ Sim Live'}
+          <View className='btn sm ghost' onClick={() => loadAll()}>
+            {loading ? (zh() ? '刷新中...' : '...') : (zh() ? '↻ 刷新赛况' : '↻ Refresh')}
           </View>
         </View>
         <View style={{ marginTop: '8px' }}>
@@ -175,22 +241,24 @@ export default function Matchups() {
         </View>
       </View>
 
-      <Loader loading={playersQ.loading && !allPlayers.length} error={playersQ.error} onRetry={playersQ.reload}>
-        {!hasLineup && tab !== 'rules' ? (
+      <Loader loading={loading && !matchupData} error={err} onRetry={() => loadAll()}>
+        {!hasLineup && tab !== 'rules' && tab !== 'friends' ? (
           <View className='card mu-empty'>
             <Text className='bold' style={{ fontSize: '15px', color: '#fff', display: 'block' }}>
-              {zh() ? '你还没有挑选今日 5 人首发阵容' : 'No 5-player lineup picked yet'}
+              {zh() ? '你还没有锁定今日 5 人首发阵容' : 'No 5-player lineup locked yet'}
             </Text>
             <Text className='dim small' style={{ display: 'block', margin: '8px 0 14px' }}>
-              {zh() ? '先去 Lineup 球场按薪资帽选满 5 名球员，或一键生成演示阵容体验完整计分与好友 PK 流程。' : 'Pick 5 players under the salary cap on Lineup, or auto-generate a demo lineup.'}
+              {zh() ? '前往 Lineup 球场按薪资帽选满 5 名球员并锁阵，即可参与真实比赛 Box Score 实时计分。' : 'Pick 5 players under the salary cap on Lineup to join live scoring.'}
             </Text>
             <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
               <View className='btn sm primary' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
                 {zh() ? '去选 5 名球员 ›' : 'Pick Lineup ›'}
               </View>
-              <View className='btn sm ghost' onClick={handleDemoFill}>
-                {zh() ? '⚡ 一键演示阵容' : '⚡ Demo Lineup'}
-              </View>
+              {!auth && (
+                <View className='btn sm ghost' onClick={startGoogleOAuth}>
+                  {zh() ? 'Google 登录' : 'Sign in'}
+                </View>
+              )}
             </View>
           </View>
         ) : null}
@@ -201,17 +269,17 @@ export default function Matchups() {
             <View className='hero-card card'>
               <View className='hero-top'>
                 <View>
-                  <Text className='dim small'>{zh() ? '今日 5 人技术统计总得分' : "TODAY'S TOTAL SCORE"}</Text>
+                  <Text className='dim small'>{zh() ? '今日 5 人真实比赛总得分' : "TODAY'S REAL SCORE"}</Text>
                   <View className='row' style={{ alignItems: 'baseline', gap: '6px', marginTop: '2px' }}>
                     <Text className='hero-score'>{myTotalScore.toFixed(1)}</Text>
                     <Text className='orange bold'>{zh() ? '分' : 'PTS'}</Text>
                   </View>
                 </View>
                 <View style={{ textAlign: 'right' }}>
-                  <Text className='dim small'>{zh() ? '好友房间实时排名' : 'Room Rank'}</Text>
-                  <Text className='hero-rank' style={{ display: 'block' }}>🏆 #{myRank} / {leaderboard.length}</Text>
+                  <Text className='dim small'>{zh() ? '房间实时排名' : 'Room Rank'}</Text>
+                  <Text className='hero-rank' style={{ display: 'block' }}>🏆 #{myRank} / {Math.max(1, entries.length)}</Text>
                   <Text className='dim small'>
-                    {myTotalSalary ? `${money(myTotalSalary)} · ${(myTotalScore / (myTotalSalary / 1e6)).toFixed(2)} 分/$M` : ''}
+                    {myTotalSalary ? `${money(myTotalSalary)}${myTotalScore > 0 ? ` · ${(myTotalScore / (myTotalSalary / 1e6)).toFixed(2)} 分/$M` : ''}` : ''}
                   </Text>
                 </View>
               </View>
@@ -239,7 +307,7 @@ export default function Matchups() {
             </View>
 
             <View className='row' style={{ justifyContent: 'space-between', margin: '10px 2px 6px' }}>
-              <Text className='dim small'>{zh() ? '球员当日比赛数据 & 得分拆解' : 'Daily Box Score & Breakdown'}</Text>
+              <Text className='dim small'>{zh() ? '球员真实赛况 & 得分拆解' : 'Real Box Score & Breakdown'}</Text>
               <Text className='blue small' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
                 {zh() ? '调整阵容 ›' : 'Edit Lineup ›'}
               </Text>
@@ -263,7 +331,7 @@ export default function Matchups() {
                         <Text className='bold' style={{ color: '#fff', fontSize: '13px' }}>{fullName(player)}</Text>
                         <Text className='orange small'>{money(player.salary)}</Text>
                       </View>
-                      <Text className={box.status === 'live' ? 'live-t' : 'dim small'}>{box.statusText} · {box.min} MIN</Text>
+                      <Text className={box.status === 'live' ? 'live-t' : 'dim small'}>{box.statusText}{box.min ? ` · ${box.min} MIN` : ''}</Text>
                     </View>
                     <View style={{ textAlign: 'right' }}>
                       <Text className='blue bold' style={{ fontSize: '17px' }}>{score.total.toFixed(1)}</Text>
@@ -304,64 +372,113 @@ export default function Matchups() {
         {tab === 'friends' && (
           <View className='mu-sec'>
             <View className='card room-bar'>
-              <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-                <View>
-                  <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {room.name}</Text>
-                  <Text className='dim small' style={{ display: 'block' }}>
-                    {zh() ? `房间口令 #${room.code} · 共 ${leaderboard.length} 位好友` : `Room #${room.code} · ${leaderboard.length} players`}
+              {!auth ? (
+                <View style={{ textAlign: 'center', padding: '6px 0' }}>
+                  <Text className='bold' style={{ color: '#fff', fontSize: '14px', display: 'block' }}>
+                    {zh() ? '登录后创建或加入好友房间 PK' : 'Sign in to create or join a room'}
                   </Text>
+                  <Text className='dim small' style={{ display: 'block', margin: '4px 0 10px' }}>
+                    {zh() ? '与好友使用同一套薪资帽和计分规则，按真实比赛数据实时排行' : 'Compete with friends using real NBA box scores'}
+                  </Text>
+                  <View className='btn sm primary' onClick={startGoogleOAuth}>{zh() ? 'Google 登录' : 'Sign in with Google'}</View>
                 </View>
-                <View className='btn sm primary' onClick={handleCopyInvite}>{zh() ? '+ 复制口令拉好友' : '+ Invite'}</View>
-              </View>
-              <View className='row' style={{ gap: '8px' }}>
-                <Input
-                  className='room-input flex1'
-                  placeholder={zh() ? '输入其他房间号切换（如 2027）' : 'Enter room code to switch'}
-                  value={joinCode}
-                  onInput={(e) => setJoinCode(e.detail.value)}
-                />
-                <View className='btn sm ghost' onClick={handleSwitchRoom}>{zh() ? '加入房间' : 'Join'}</View>
-              </View>
+              ) : (
+                <>
+                  <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
+                    <View>
+                      <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {room.name}</Text>
+                      <Text className='dim small' style={{ display: 'block' }}>
+                        {room.code
+                          ? (zh() ? `房间口令 #${room.code} · 今日已出阵 ${entries.length} 人` : `Room #${room.code} · ${entries.length} lineups`)
+                          : (zh() ? '当前为个人单排，可创建或加入老友局' : 'Solo mode — create or join a room')}
+                      </Text>
+                    </View>
+                    {room.code ? (
+                      <View className='btn sm primary' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
+                    ) : null}
+                  </View>
+
+                  {groups.length > 1 && (
+                    <View className='row' style={{ gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                      {groups.map((g) => (
+                        <View
+                          key={g.id}
+                          className={'btn sm ' + (g.id === room.id ? 'primary' : 'ghost')}
+                          onClick={() => loadAll(g.id)}
+                        >
+                          <Text>{g.name}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  <View className='row' style={{ gap: '8px', marginBottom: '6px' }}>
+                    <Input
+                      className='room-input flex1'
+                      placeholder={zh() ? '输入房间口令加入（如 a1b2c3d4）' : 'Enter invite code to join'}
+                      value={joinCode}
+                      onInput={(e) => setJoinCode(e.detail.value)}
+                    />
+                    <View className='btn sm ghost' onClick={handleJoinRoom}>{zh() ? '加入房间' : 'Join'}</View>
+                  </View>
+
+                  <View className='row' style={{ gap: '8px' }}>
+                    <Input
+                      className='room-input flex1'
+                      placeholder={zh() ? '或输入新房间名称创建老友局' : 'New room name'}
+                      value={newRoomName}
+                      onInput={(e) => setNewRoomName(e.detail.value)}
+                    />
+                    <View className='btn sm primary' onClick={handleCreateRoom}>{zh() ? '创建房间' : 'Create'}</View>
+                  </View>
+                </>
+              )}
             </View>
 
             <View className='card lb-card'>
               <Text className='bold' style={{ color: '#fff', fontSize: '13px', display: 'block', marginBottom: '8px' }}>
-                {zh() ? '今日好友积分榜（点击任意好友查看 5v5 对位）' : 'Friends Leaderboard (Tap to compare 5v5)'}
+                {zh() ? '今日好友积分榜（点击好友查看 5v5 对位）' : 'Friends Leaderboard (Tap to compare 5v5)'}
               </Text>
-              {leaderboard.map((e, i) => {
-                const isSel = !e.isMe && oppEntry?.id === e.id
-                return (
-                  <View
-                    key={e.id}
-                    className={'lb-row' + (e.isMe ? ' me' : '') + (isSel ? ' sel' : '')}
-                    onClick={() => !e.isMe && setSelectedFriendId(e.id)}
-                  >
-                    <Text className={'lb-rank' + (i === 0 ? ' gold' : '')}>#{i + 1}</Text>
-                    <View className='flex1'>
-                      <View className='row' style={{ gap: '6px' }}>
-                        <Text className='bold' style={{ color: e.isMe ? '#6EE2F5' : '#fff', fontSize: '13px' }}>{e.name}</Text>
-                        <Text className='lb-badge'>{e.badge}</Text>
-                        {isSel && <Text className='pk-badge'>PK</Text>}
-                      </View>
-                      <View className='row' style={{ gap: '6px', marginTop: '3px' }}>
-                        <View className='row'>
-                          {LINEUP_SLOTS.map((s) => {
-                            const p = e.slotItems[s.key]?.player
-                            return p ? <Img key={s.key} src={headshotOf(p)} size={18} className='mini-av' /> : null
-                          })}
+              {entries.length === 0 ? (
+                <Text className='dim small'>{zh() ? '该房间今日暂无已提交阵容，先去 Lineup 选阵吧！' : 'No lineups submitted for today yet.'}</Text>
+              ) : (
+                entries.map((e, i) => {
+                  const isSel = !e.is_me && oppEntry?.user_id === e.user_id
+                  return (
+                    <View
+                      key={e.user_id}
+                      className={'lb-row' + (e.is_me ? ' me' : '') + (isSel ? ' sel' : '')}
+                      onClick={() => !e.is_me && setSelectedUserId(e.user_id)}
+                    >
+                      <Text className={'lb-rank' + (i === 0 ? ' gold' : '')}>#{i + 1}</Text>
+                      <View className='flex1'>
+                        <View className='row' style={{ gap: '6px' }}>
+                          <Text className='bold' style={{ color: e.is_me ? '#6EE2F5' : '#fff', fontSize: '13px' }}>
+                            {e.is_me ? `${e.nickname} (${zh() ? '我' : 'You'})` : e.nickname}
+                          </Text>
+                          <Text className='lb-badge'>{e.locked ? (zh() ? '已锁阵' : 'Locked') : (zh() ? '草稿' : 'Draft')}</Text>
+                          {isSel && <Text className='pk-badge'>PK</Text>}
                         </View>
-                        <Text className='dim small'>{money(e.salary)}</Text>
+                        <View className='row' style={{ gap: '6px', marginTop: '3px' }}>
+                          <View className='row'>
+                            {LINEUP_SLOTS.map((s) => {
+                              const p = e.slot_items?.[s.key]?.player
+                              return p ? <Img key={s.key} src={headshotOf(p)} size={18} className='mini-av' /> : null
+                            })}
+                          </View>
+                          <Text className='dim small'>{money(e.salary)}</Text>
+                        </View>
+                      </View>
+                      <View style={{ textAlign: 'right' }}>
+                        <Text className={e.is_me ? 'blue bold' : 'bold'} style={{ fontSize: '15px', color: e.is_me ? '#6EE2F5' : '#fff' }}>
+                          {Number(e.score || 0).toFixed(1)}
+                        </Text>
+                        {e.live_count > 0 && <Text className='live-t' style={{ display: 'block' }}>{e.live_count} LIVE</Text>}
                       </View>
                     </View>
-                    <View style={{ textAlign: 'right' }}>
-                      <Text className={e.isMe ? 'blue bold' : 'bold'} style={{ fontSize: '15px', color: e.isMe ? '#6EE2F5' : '#fff' }}>
-                        {e.score.toFixed(1)}
-                      </Text>
-                      <Text className='live-t' style={{ display: 'block' }}>{e.liveCount} LIVE</Text>
-                    </View>
-                  </View>
-                )
-              })}
+                  )
+                })
+              )}
             </View>
 
             {myEntry && oppEntry && (
@@ -369,7 +486,7 @@ export default function Matchups() {
                 <View className='pk-head'>
                   <View>
                     <Text className='dim small'>{zh() ? '我的首发' : 'You'}</Text>
-                    <Text className='blue bold' style={{ fontSize: '18px', display: 'block' }}>{myEntry.score.toFixed(1)}</Text>
+                    <Text className='blue bold' style={{ fontSize: '18px', display: 'block' }}>{Number(myEntry.score).toFixed(1)}</Text>
                   </View>
                   <View style={{ textAlign: 'center' }}>
                     {(() => {
@@ -383,8 +500,8 @@ export default function Matchups() {
                     <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>{zh() ? '5v5 对位对比' : '5v5 Head-to-Head'}</Text>
                   </View>
                   <View style={{ textAlign: 'right' }}>
-                    <Text className='dim small'>{oppEntry.name.split(' ')[0]}</Text>
-                    <Text className='orange bold' style={{ fontSize: '18px', display: 'block' }}>{oppEntry.score.toFixed(1)}</Text>
+                    <Text className='dim small'>{oppEntry.nickname}</Text>
+                    <Text className='orange bold' style={{ fontSize: '18px', display: 'block' }}>{Number(oppEntry.score).toFixed(1)}</Text>
                   </View>
                 </View>
 
@@ -412,8 +529,8 @@ export default function Matchups() {
                 </View>
 
                 {LINEUP_SLOTS.map((s) => {
-                  const m = myEntry.slotItems[s.key]
-                  const o = oppEntry.slotItems[s.key]
+                  const m = myEntry.slot_items?.[s.key]
+                  const o = oppEntry.slot_items?.[s.key]
                   const ms = m?.score?.total || 0
                   const os = o?.score?.total || 0
                   const myWin = ms >= os
@@ -459,7 +576,7 @@ export default function Matchups() {
           </View>
         )}
 
-        {/* TAB 3: SCORING RULES (UNIFIED WITH /pages/fantasy/index) */}
+        {/* TAB 3: SCORING RULES */}
         {tab === 'rules' && (
           <View className='mu-sec'>
             <View className='card rule-card'>
@@ -488,7 +605,9 @@ export default function Matchups() {
 
             <View className='card rule-card'>
               <Text className='bold' style={{ color: '#fff', fontSize: '14px', display: 'block', marginBottom: '6px' }}>
-                {zh() ? '快捷微调核心权重（同步至全局范特西规则）' : 'Quick Weight Adjustments (Synced Globally)'}
+                {room.id && room.role === 'owner'
+                  ? (zh() ? '快捷微调核心权重（房主保存后全房间生效）' : 'Quick Weight Adjustments (Room Owner)')
+                  : (zh() ? '快捷微调核心权重（本地预览）' : 'Quick Weight Adjustments')}
               </Text>
               {([
                 ['pts', zh() ? '得分 (PTS)' : 'Points (PTS)', 0.5],

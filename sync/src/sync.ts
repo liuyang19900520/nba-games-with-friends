@@ -60,79 +60,89 @@ async function resolveOrCreateId(
   return internalId;
 }
 
-export async function run(argv = process.argv.slice(2)) {
-  const providerName = (argv.find((a) => a.startsWith("--provider="))?.split("=")[1] || process.env.SYNC_PROVIDER || "seed").toLowerCase();
+function etDateOffset(days: number): string {
+  const d = new Date(Date.now() + days * 86_400_000);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(d);
+}
+
+export async function run(argv = process.argv.slice(2)): Promise<{ runId: number; items: number; scope: string }> {
+  const providerName = (argv.find((a) => a.startsWith("--provider="))?.split("=")[1] || process.env.SYNC_PROVIDER || "hupu").toLowerCase();
   const season = Number(argv.find((a) => a.startsWith("--season="))?.split("=")[1] || 2027);
-  const today = new Date().toISOString().slice(0, 10);
-  const fromDate = argv.find((a) => a.startsWith("--from="))?.split("=")[1] || today;
-  const toDate = argv.find((a) => a.startsWith("--to="))?.split("=")[1] || today;
+  const daysBackArg = argv.find((a) => a.startsWith("--days-back="))?.split("=")[1];
+  const aheadArg = argv.find((a) => a.startsWith("--ahead="))?.split("=")[1];
+  const gamesOnly = argv.includes("--games-only");
+  const fromDate = argv.find((a) => a.startsWith("--from="))?.split("=")[1] || etDateOffset(-(Number(daysBackArg) || 0));
+  const toDate = argv.find((a) => a.startsWith("--to="))?.split("=")[1] || etDateOffset(Number(aheadArg) || 0);
 
   const provider = makeProvider(providerName);
+  const scope = `${fromDate}..${toDate}`;
   const [{ id: runId }] = await query<{ id: number }>(
-    `INSERT INTO public.sync_runs (source, job_type, scope) VALUES ($1, 'sync', $2) RETURNING id`,
-    [provider.name, `${fromDate}..${toDate}`],
+    `INSERT INTO public.sync_runs (source, job_type, scope) VALUES ($1, $2, $3) RETURNING id`,
+    [provider.name, gamesOnly ? "games" : "sync", scope],
   );
 
   let items = 0;
   try {
     // 1. Teams (always seed static 30 NBA teams + overlay provider standing/venue/coaches)
-    const pTeams = await provider.fetchTeams();
-    const pTeamByAbbr = new Map(pTeams.map((t) => [findTeamByAbbr(t.abbr)?.abbr || t.abbr, t]));
-    const LOGO_ABBR: Record<string, string> = { GSW: "GS", NOP: "NO", NYK: "NY", SAS: "SA", UTA: "UTAH", WAS: "WSH" };
-    for (const tm of NBA_TEAMS) {
-      const ext = pTeamByAbbr.get(tm.abbr);
-      const logoFile = LOGO_ABBR[tm.abbr] || tm.abbr;
-      await upsert("teams", ["id"], {
-        id: tm.id,
-        abbr: tm.abbr,
-        name: tm.name,
-        name_zh: tm.name_zh,
-        short_name: tm.short_name,
-        short_name_zh: tm.short_name_zh,
-        location: tm.location,
-        conference: tm.conference,
-        division: tm.division,
-        division_zh: tm.division_zh,
-        color: tm.color,
-        alt_color: tm.alt_color,
-        logo_url: `/img/teams/${logoFile}.png`,
-        venue: ext?.venue ?? null,
-        coaches: ext?.coaches ?? [],
-        standing: ext?.standing ?? null,
-        record_splits: ext?.recordSplits ?? null,
-      });
-      if (ext?.externalId) await resolveOrCreateId("team", provider.name, ext.externalId, tm.id);
-      items++;
-    }
+    if (!gamesOnly) {
+      const pTeams = await provider.fetchTeams();
+      const pTeamByAbbr = new Map(pTeams.map((t) => [findTeamByAbbr(t.abbr)?.abbr || t.abbr, t]));
+      const LOGO_ABBR: Record<string, string> = { GSW: "GS", NOP: "NO", NYK: "NY", SAS: "SA", UTA: "UTAH", WAS: "WSH" };
+      for (const tm of NBA_TEAMS) {
+        const ext = pTeamByAbbr.get(tm.abbr);
+        const logoFile = LOGO_ABBR[tm.abbr] || tm.abbr;
+        await upsert("teams", ["id"], {
+          id: tm.id,
+          abbr: tm.abbr,
+          name: tm.name,
+          name_zh: tm.name_zh,
+          short_name: tm.short_name,
+          short_name_zh: tm.short_name_zh,
+          location: tm.location,
+          conference: tm.conference,
+          division: tm.division,
+          division_zh: tm.division_zh,
+          color: tm.color,
+          alt_color: tm.alt_color,
+          logo_url: `/img/teams/${logoFile}.png`,
+          venue: ext?.venue ?? null,
+          coaches: ext?.coaches ?? [],
+          standing: ext?.standing ?? null,
+          record_splits: ext?.recordSplits ?? null,
+        });
+        if (ext?.externalId) await resolveOrCreateId("team", provider.name, ext.externalId, tm.id);
+        items++;
+      }
 
-    // 2. Players
-    const pPlayers = await provider.fetchPlayers();
-    for (const pl of pPlayers) {
-      const team = pl.teamAbbr ? findTeamByAbbr(pl.teamAbbr) : undefined;
-      const internalId = await resolveOrCreateId("player", provider.name, pl.externalId);
-      const inj = pl.injury ? { ...pl.injury, status_zh: INJURY_STATUS_ZH[pl.injuryStatus || ""] || pl.injuryStatus } : null;
-      await upsert("players", ["id"], {
-        id: internalId,
-        name: pl.name,
-        name_zh: pl.nameZh ?? null,
-        first_name: pl.firstName ?? null,
-        last_name: pl.lastName ?? null,
-        short_name: pl.shortName ?? null,
-        team_id: team?.id ?? null,
-        position: pl.position ?? null,
-        position_zh: pl.position ? POSITION_ZH[pl.position] ?? null : null,
-        pos_group: posGroup(pl.position),
-        jersey: pl.jersey ?? null,
-        headshot_url: pl.headshotUrl ?? null,
-        salary: pl.salary ?? null,
-        is_active: pl.isActive,
-        injury_status: pl.injuryStatus ?? null,
-        injury_status_zh: pl.injuryStatus ? INJURY_STATUS_ZH[pl.injuryStatus] || pl.injuryStatus : null,
-        injury: inj,
-        bio: pl.bio ?? {},
-        contracts: pl.contracts ?? [],
-      });
-      items++;
+      // 2. Players
+      const pPlayers = await provider.fetchPlayers();
+      for (const pl of pPlayers) {
+        const team = pl.teamAbbr ? findTeamByAbbr(pl.teamAbbr) : undefined;
+        const internalId = await resolveOrCreateId("player", provider.name, pl.externalId);
+        const inj = pl.injury ? { ...pl.injury, status_zh: INJURY_STATUS_ZH[pl.injuryStatus || ""] || pl.injuryStatus } : null;
+        await upsert("players", ["id"], {
+          id: internalId,
+          name: pl.name,
+          name_zh: pl.nameZh ?? null,
+          first_name: pl.firstName ?? null,
+          last_name: pl.lastName ?? null,
+          short_name: pl.shortName ?? null,
+          team_id: team?.id ?? null,
+          position: pl.position ?? null,
+          position_zh: pl.position ? POSITION_ZH[pl.position] ?? null : null,
+          pos_group: posGroup(pl.position),
+          jersey: pl.jersey ?? null,
+          headshot_url: pl.headshotUrl ?? null,
+          salary: pl.salary ?? null,
+          is_active: pl.isActive,
+          injury_status: pl.injuryStatus ?? null,
+          injury_status_zh: pl.injuryStatus ? INJURY_STATUS_ZH[pl.injuryStatus] || pl.injuryStatus : null,
+          injury: inj,
+          bio: pl.bio ?? {},
+          contracts: pl.contracts ?? [],
+        });
+        items++;
+      }
     }
 
     // 3. Games + Box Scores
@@ -216,7 +226,7 @@ export async function run(argv = process.argv.slice(2)) {
     }
 
     // 3b. Enrich missing/hotlinked player headshots & bios (rate-limited batch)
-    if (provider instanceof HupuProvider) {
+    if (!gamesOnly && provider instanceof HupuProvider) {
       const enrichLimit = Number(argv.find((a) => a.startsWith("--enrich="))?.split("=")[1] || 20);
       if (enrichLimit > 0) {
         const missing = await query<{ id: number; bio: any }>(
@@ -237,65 +247,70 @@ export async function run(argv = process.argv.slice(2)) {
     }
 
     // 3c. Sync player salaries (once when many players lack salary, or with --salaries)
-    const [{ need_sal }] = await query<{ need_sal: number }>(`SELECT count(*)::int AS need_sal FROM public.players WHERE salary IS NULL`);
-    if (argv.includes("--salaries") || need_sal > 50) {
-      for (let tid = 1; tid <= 30; tid++) {
-        try {
-          const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${tid}/roster`);
-          if (!r.ok) continue;
-          const data: any = await r.json();
-          const teamAbbr = data.team?.abbreviation;
-          for (const a of data.athletes || []) {
-            const sal = a.contract?.salary;
-            const name = String(a.fullName || "").trim();
-            if (!name || !sal) continue;
-            const contracts = JSON.stringify([{ season, salary: Number(sal), team_abbr: teamAbbr || null }]);
-            await pool.query(
-              `UPDATE public.players SET salary = $2, contracts = $3::jsonb, jersey = coalesce(jersey, $4)
-               WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
-              [name, Number(sal), contracts, a.jersey ? String(a.jersey) : null],
-            );
-          }
-        } catch (_) { /* ignore individual team roster error */ }
-      }
-    }
-
-    // 3d. Sync league injuries (single JSON call)
-    try {
-      const injRes = await fetch("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries");
-      if (injRes.ok) {
-        const injJson: any = await injRes.json();
-        await pool.query(`UPDATE public.players SET injury_status = NULL, injury_status_zh = NULL, injury = NULL WHERE injury_status IS NOT NULL`);
-        for (const teamBlock of injJson.injuries || []) {
-          for (const item of teamBlock.injuries || []) {
-            const name = String(item.athlete?.displayName || "").trim();
-            if (!name) continue;
-            const status = String(item.status || "Out");
-            const statusZh = INJURY_STATUS_ZH[status] || status;
-            const injObj = {
-              status,
-              status_zh: statusZh,
-              date: item.date ? String(item.date).slice(0, 10) : null,
-              type: item.details?.type ?? null,
-              detail: item.details?.detail ?? null,
-              side: item.details?.side ?? null,
-              return_date: item.details?.returnDate ?? null,
-              short_comment: item.shortComment ?? null,
-            };
-            await pool.query(
-              `UPDATE public.players SET injury_status = $2, injury_status_zh = $3, injury = $4::jsonb WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
-              [name, status, statusZh, JSON.stringify(injObj)],
-            );
-          }
+    if (!gamesOnly) {
+      const [{ need_sal }] = await query<{ need_sal: number }>(`SELECT count(*)::int AS need_sal FROM public.players WHERE salary IS NULL`);
+      if (argv.includes("--salaries") || need_sal > 50) {
+        for (let tid = 1; tid <= 30; tid++) {
+          try {
+            const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${tid}/roster`);
+            if (!r.ok) continue;
+            const data: any = await r.json();
+            const teamAbbr = data.team?.abbreviation;
+            for (const a of data.athletes || []) {
+              const sal = a.contract?.salary;
+              const name = String(a.fullName || "").trim();
+              if (!name || !sal) continue;
+              const contracts = JSON.stringify([{ season, salary: Number(sal), team_abbr: teamAbbr || null }]);
+              await pool.query(
+                `UPDATE public.players SET salary = $2, contracts = $3::jsonb, jersey = coalesce(jersey, $4)
+                 WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
+                [name, Number(sal), contracts, a.jersey ? String(a.jersey) : null],
+              );
+            }
+          } catch (_) { /* ignore individual team roster error */ }
         }
       }
-    } catch (_) { /* ignore injury fetch error */ }
+
+      // 3d. Sync league injuries (single JSON call)
+      try {
+        const injRes = await fetch("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries");
+        if (injRes.ok) {
+          const injJson: any = await injRes.json();
+          await pool.query(`UPDATE public.players SET injury_status = NULL, injury_status_zh = NULL, injury = NULL WHERE injury_status IS NOT NULL`);
+          for (const teamBlock of injJson.injuries || []) {
+            for (const item of teamBlock.injuries || []) {
+              const name = String(item.athlete?.displayName || "").trim();
+              if (!name) continue;
+              const status = String(item.status || "Out");
+              const statusZh = INJURY_STATUS_ZH[status] || status;
+              const injObj = {
+                status,
+                status_zh: statusZh,
+                date: item.date ? String(item.date).slice(0, 10) : null,
+                type: item.details?.type ?? null,
+                detail: item.details?.detail ?? null,
+                side: item.details?.side ?? null,
+                return_date: item.details?.returnDate ?? null,
+                short_comment: item.shortComment ?? null,
+              };
+              await pool.query(
+                `UPDATE public.players SET injury_status = $2, injury_status_zh = $3, injury = $4::jsonb WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
+                [name, status, statusZh, JSON.stringify(injObj)],
+              );
+            }
+          }
+        }
+      } catch (_) { /* ignore injury fetch error */ }
+    }
 
     // 4. Recompute season averages & ranks
-    await recomputeSeasonStats(season, 2);
+    if (!argv.includes("--no-agg")) {
+      await recomputeSeasonStats(season, 2);
+    }
 
     await pool.query(`UPDATE public.sync_runs SET status='ok', items_synced=$2, finished_at=now() WHERE id=$1`, [runId, items]);
     console.log(`[sync] provider=${provider.name} ok, items=${items}`);
+    return { runId, items, scope };
   } catch (err: any) {
     await pool.query(`UPDATE public.sync_runs SET status='error', error=$2, finished_at=now() WHERE id=$1`, [runId, String(err?.message || err)]);
     throw err;

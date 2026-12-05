@@ -10,9 +10,10 @@ import { addDays, etToday, localTime, money, stat } from '../../lib/fmt'
 import { teamName, logoOf, headshotOf } from '../../lib/teams'
 import { fullName, tableName } from '../../lib/names'
 import {
-  Slot, LINEUP_SLOTS, loadLineup, saveLineup, loadCap, saveCap, loadRule, loadRoom,
-  getPlayerDailyBox, calcPlayerScore, buildAutoLineup,
+  Slot, LINEUP_SLOTS, loadLineup, saveLineup, loadCap, saveCap, loadRule, loadRoom, saveRoom, RoomState,
+  calcPlayerScore, buildAutoLineup,
 } from '../../lib/scoring'
+import { loadAuthSession, startGoogleOAuth } from '../../lib/supabaseAuth'
 import { Loader, Img } from '../../components/ui'
 import BottomNav from '../../components/BottomNav'
 import { SLOTS, STRATEGIES, AiStrategy, AiResult, generateAiLineup } from '../../lib/aiLineup'
@@ -30,29 +31,67 @@ const slim = (p: any) => ({
 export default function Lineup() {
   useTabPage('lineup')
   const initSaved = useMemo(() => loadLineup(), [])
+  const auth = useMemo(() => loadAuthSession(), [])
   const [slots, setSlots] = useState<Partial<Record<Slot, any>>>(initSaved.slots || {})
   const [locked, setLocked] = useState<boolean>(!!initSaved.locked)
   const [cap, setCap] = useState<number>(() => loadCap())
+  const [room, setRoom] = useState<RoomState>(() => loadRoom())
+  const [saving, setSaving] = useState(false)
   const [open, setOpen] = useState<Slot | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
 
   const rule = useMemo(() => loadRule(), [])
-  const room = useMemo(() => loadRoom(), [])
   const allPlayersQ = useFetch(() => api.allPlayers(), [])
   const games = useFetch(() => api.gamesRange(TODAY, addDays(TODAY, 13)), [])
-
-  useEffect(() => {
-    saveLineup({ date: TODAY, locked, slots })
-  }, [slots, locked])
-
-  useEffect(() => {
-    saveCap(cap)
-  }, [cap])
 
   const pre = (games.data?.games || []).filter((g: any) => (g.state || g.status) === 'pre' || g.status === 'scheduled')
   const night = pre.length ? pre[0].date : null
   const tonight = pre.filter((g: any) => g.date === night)
   const gameDay = night || TODAY
+
+  // Sync active room and saved lineup from backend when signed in
+  useEffect(() => {
+    if (!auth?.access_token) return
+    let active = true
+    ;(async () => {
+      try {
+        const me = await api.me()
+        const groups: any[] = me?.groups || []
+        let activeRoom = room
+        if (groups.length) {
+          const matched = groups.find((g) => g.id === room.id) || groups[0]
+          activeRoom = {
+            id: matched.id,
+            code: matched.invite_code,
+            name: matched.name,
+            salary_cap: Number(matched.salary_cap) || cap,
+            role: matched.role,
+            rules: matched.rules,
+          }
+          if (active) {
+            setRoom(activeRoom)
+            saveRoom(activeRoom)
+            if (activeRoom.salary_cap) setCap(activeRoom.salary_cap)
+          }
+        }
+        const remote = await api.getLineup(gameDay, activeRoom.id)
+        if (active && remote?.slots && Object.keys(remote.slots).length > 0) {
+          setSlots(remote.slots)
+          setLocked(!!remote.locked)
+          saveLineup({ date: gameDay, locked: !!remote.locked, slots: remote.slots })
+        }
+      } catch (_) { /* keep local draft on offline/error */ }
+    })()
+    return () => { active = false }
+  }, [gameDay, auth?.access_token])
+
+  useEffect(() => {
+    saveLineup({ date: gameDay, locked, slots })
+  }, [slots, locked, gameDay])
+
+  useEffect(() => {
+    saveCap(cap)
+  }, [cap])
 
   const picked = SLOTS.map((s) => slots[s.key]).filter(Boolean)
   const spent = picked.reduce((s, p) => s + (Number(p.salary) || 0), 0)
@@ -61,9 +100,31 @@ export default function Lineup() {
   const pctUsed = Math.min(100, Math.round((spent / cap) * 100))
 
   const estTotalScore = picked.reduce((sum, p) => {
-    const box = getPlayerDailyBox(p, gameDay)
-    return sum + calcPlayerScore(box, rule).total
+    return sum + calcPlayerScore({
+      min: Number(p.min) || 0, pts: Number(p.pts) || 0, reb: Number(p.reb) || 0,
+      ast: Number(p.ast) || 0, stl: Number(p.stl) || 0, blk: Number(p.blk) || 0,
+      tov: 0, fg3m: 0, fg: '0/0', status: 'final', statusText: '',
+    }, rule).total
   }, 0)
+
+  const syncToServer = async (nextSlots: Partial<Record<Slot, any>>, nextLocked: boolean) => {
+    if (!auth?.access_token) return true
+    const slotIds: Record<string, number> = {}
+    LINEUP_SLOTS.forEach((s) => {
+      const p = nextSlots[s.key]
+      if (p?.id) slotIds[s.key] = Number(p.id)
+    })
+    setSaving(true)
+    try {
+      await api.saveLineup({ date: gameDay, group_id: room.id ?? null, slots: slotIds, locked: nextLocked })
+      return true
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || '保存失败', icon: 'none', duration: 3000 })
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const handleAutoFill = () => {
     const pool = allPlayersQ.data?.players || []
@@ -76,7 +137,8 @@ export default function Lineup() {
     Taro.showToast({ title: zh() ? '已按薪资帽智能凑满 5 人' : 'Auto-filled 5 players under cap', icon: 'none' })
   }
 
-  const handleLock = () => {
+  const handleLock = async () => {
+    if (saving) return
     if (picked.length < 5) {
       Taro.showToast({ title: zh() ? `请先选满 5 名球员 (${picked.length}/5)` : `Pick 5 players first (${picked.length}/5)`, icon: 'none' })
       return
@@ -85,8 +147,27 @@ export default function Lineup() {
       Taro.showToast({ title: zh() ? `薪资超出上限 ${money(Math.abs(remain))}，请换人` : `Over cap by ${money(Math.abs(remain))}`, icon: 'none' })
       return
     }
-    setLocked(true)
-    Taro.showToast({ title: zh() ? '阵容已锁定！可前往 Matchups 查看得分' : 'Lineup locked! Check Matchups', icon: 'none' })
+    if (!auth?.access_token) {
+      setLocked(true)
+      Taro.showModal({
+        title: zh() ? '已本地锁阵' : 'Saved Locally',
+        content: zh() ? '登录 Google 账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in with Google to sync your lineup to rooms.',
+        confirmText: zh() ? 'Google 登录' : 'Sign in',
+        cancelText: zh() ? '先看计分' : 'Later',
+      }).then((r) => { if (r.confirm) startGoogleOAuth() })
+      return
+    }
+    const ok = await syncToServer(slots, true)
+    if (ok) {
+      setLocked(true)
+      Taro.showToast({ title: zh() ? '已锁阵并同步云端！' : 'Lineup locked & synced!', icon: 'success' })
+    }
+  }
+
+  const handleUnlock = async () => {
+    if (saving) return
+    const ok = await syncToServer(slots, false)
+    if (ok) setLocked(false)
   }
 
   const share = () => {
@@ -101,7 +182,7 @@ export default function Lineup() {
         <View className='lu-top-row'>
           <Text className='lu-title'>{zh() ? <>选择今晚的 <Text className='blue'>5 名球员</Text></> : <>Select <Text className='blue'>5 Players</Text></>}</Text>
           <View className='room-pill' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-            <Text className='room-pill-t'>🏀 {room.name} #{room.code}</Text>
+            <Text className='room-pill-t'>🏀 {room.name}{room.code ? ` #${room.code}` : ''}</Text>
           </View>
         </View>
         <Text className='dim small'>
@@ -136,7 +217,7 @@ export default function Lineup() {
             <Text className={overCap ? 'err' : 'orange'}>{overCap ? `-${money(Math.abs(remain))}` : money(remain)}</Text>
           </Text>
           <Text className='dim small'>
-            {zh() ? '模拟当日规则分: ' : 'Sim score: '}
+            {zh() ? '场均预估分: ' : 'Avg Est: '}
             <Text className='blue bold'>{picked.length ? `${estTotalScore.toFixed(1)} 分` : '—'}</Text>
           </Text>
         </View>
@@ -165,13 +246,13 @@ export default function Lineup() {
             <View className='btn sm ai-btn' onClick={() => setAiOpen(true)}>✨ {zh() ? 'AI 选阵' : 'AI Pick'}</View>
             <View className='btn sm ghost' onClick={handleAutoFill}>{zh() ? '⚡ 凑满' : '⚡ Auto'}</View>
             <View className={'btn sm primary flex1' + (picked.length === 5 && !overCap ? '' : ' disabled')} onClick={handleLock}>
-              {zh() ? `✓ 锁阵 (${picked.length}/5)` : `✓ Lock (${picked.length}/5)`}
+              {saving ? (zh() ? '保存中...' : 'Saving...') : (zh() ? `✓ 锁阵 (${picked.length}/5)` : `✓ Lock (${picked.length}/5)`)}
             </View>
             <View className='btn sm ghost' onClick={() => { setSlots({}); setLocked(false) }}>{zh() ? '清空' : 'Clear'}</View>
           </>
         ) : (
           <>
-            <View className='btn sm ghost' onClick={() => setLocked(false)}>{zh() ? '解锁修改' : 'Unlock'}</View>
+            <View className='btn sm ghost' onClick={handleUnlock}>{saving ? '...' : (zh() ? '解锁修改' : 'Unlock')}</View>
             <View className='btn sm primary flex1' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
               {zh() ? '⚡ 查看今日计分 & 好友 PK ›' : '⚡ View Scoring & Friends PK ›'}
             </View>
@@ -206,7 +287,7 @@ export default function Lineup() {
         ))}
         <View className='lu-links'>
           <Text className='blue small' onClick={() => go('/pages/teams/index')}>{t('allTeams')} ›</Text>
-          <Text className='dim small'>{zh() ? 'Mock 模拟模式 · 数据流向已打通' : 'Mock flow active'}</Text>
+          <Text className='dim small'>{auth ? (zh() ? '☁️ 已连接云端同步' : '☁️ Cloud synced') : (zh() ? '本地草稿 · 登录后同步好友局' : 'Local draft · Sign in to sync')}</Text>
         </View>
       </View>
       {open && (

@@ -3,5 +3,8 @@
   "outputDirectory": "dist/h5",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" }
+  ],
+  "crons": [
+    { "path": "/api/v1/cron/sync", "schedule": "0 12 * * *" }
   ]
 }

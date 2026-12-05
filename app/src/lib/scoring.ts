@@ -84,8 +84,12 @@ export interface FriendEntry {
 }
 
 export interface RoomState {
+  id?: number | null
   code: string
   name: string
+  salary_cap?: number
+  role?: 'owner' | 'member'
+  rules?: any
 }
 
 export function loadLineup(): SavedLineup {
@@ -118,9 +122,9 @@ export const saveRule = (rules: FantasyRules): void => saveFantasyRules(rules)
 export function loadRoom(): RoomState {
   try {
     const v = Taro.getStorageSync(KEY_ROOM)
-    if (v && v.code) return v
+    if (v && (v.id || v.code)) return v
   } catch (e) {}
-  return { code: '8829', name: '周末篮球老友局' }
+  return { id: null, code: '', name: '个人单排' }
 }
 
 export function saveRoom(room: RoomState) {

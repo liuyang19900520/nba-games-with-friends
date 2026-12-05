@@ -1,8 +1,9 @@
 // Framework-agnostic API: plain (req) => res against the new minimal NBA schema.
 import { q } from "./db.ts";
 import { SEASON_TYPES, INJURY_ZH, STATUS_ZH, STAT_LABELS, LEADER_CATS, BASIC_AVG, ADV } from "./i18n.ts";
+import { run as runSync } from "../sync/src/sync.ts";
 
-export interface Req { method: string; path: string; query: Record<string, string | undefined>; headers?: Record<string, string | string[] | undefined> }
+export interface Req { method: string; path: string; query: Record<string, string | undefined>; headers?: Record<string, string | string[] | undefined>; body?: string }
 export interface Res { status: number; headers: Record<string, string>; body: string }
 
 const etToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -527,28 +528,131 @@ async function injuries() {
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "liuyang19900520@gmail.com").toLowerCase();
 const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || "https://mskiqxypbmgcgxhziqjh.supabase.co";
 const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY";
+const DEFAULT_SALARY_CAP = 185_000_000;
+const LINEUP_SLOT_KEYS = ["C", "F1", "F2", "G1", "G2"] as const;
+type SlotKey = typeof LINEUP_SLOT_KEYS[number];
 
-async function requireSuperAdmin(req: Req): Promise<{ email: string } | Res> {
+function parseBody(req: Req): any {
+  if (!req.body) return {};
+  try { return JSON.parse(req.body); } catch { return {}; }
+}
+
+function bearerToken(req: Req): string {
   const raw = req.headers?.authorization || req.headers?.Authorization;
   const authHeader = Array.isArray(raw) ? raw[0] : raw;
-  const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!token) return err(401, "unauthorized", "请先使用超级管理员账号登录");
+  return authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+}
 
+interface AuthUserRow { id: string; email: string; nickname: string; avatar_url: string | null }
+
+async function getAuthUser(req: Req): Promise<AuthUserRow | null> {
+  const token = bearerToken(req);
+  if (!token) return null;
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
     headers: {
       Authorization: `Bearer ${token}`,
       ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
     },
   });
-  if (!r.ok) return err(401, "unauthorized", "登录凭证已过期或无效");
+  if (!r.ok) return null;
   const u: any = await r.json();
-  const email = String(u?.email || "").toLowerCase();
-  if (!email || email !== SUPER_ADMIN_EMAIL) {
-    return err(403, "forbidden", `仅超级管理员 (${SUPER_ADMIN_EMAIL}) 可访问`);
+  if (!u?.id) return null;
+  const email = String(u.email || "").toLowerCase();
+  const meta = u.user_metadata || {};
+  const nickname = String(meta.full_name || meta.name || (email ? email.split("@")[0] : "NBA 球迷")).slice(0, 60);
+  const avatarUrl = meta.avatar_url || meta.picture || null;
+
+  await q(
+    `INSERT INTO public.users (id, nickname, avatar_url) VALUES ($1::uuid, $2, $3)
+     ON CONFLICT (id) DO UPDATE SET nickname = COALESCE(NULLIF(public.users.nickname, 'NBA Fan'), EXCLUDED.nickname),
+       avatar_url = COALESCE(EXCLUDED.avatar_url, public.users.avatar_url)`,
+    [u.id, nickname, avatarUrl],
+  );
+  if (email) {
+    await q(
+      `INSERT INTO public.user_identities (user_id, provider, provider_uid, meta)
+       VALUES ($1::uuid, 'email', $2, $3::jsonb)
+       ON CONFLICT (provider, provider_uid) DO UPDATE SET last_login_at = now(), meta = EXCLUDED.meta`,
+      [u.id, email, JSON.stringify({ auth_provider: u.app_metadata?.provider || "google" })],
+    );
   }
-  return { email };
+  return { id: u.id, email, nickname, avatar_url: avatarUrl };
 }
 
+async function requireUser(req: Req): Promise<AuthUserRow | Res> {
+  const token = bearerToken(req);
+  if (!token) return err(401, "unauthorized", "请先登录后再操作");
+  const u = await getAuthUser(req);
+  if (!u) return err(401, "unauthorized", "登录凭证已过期或无效");
+  return u;
+}
+
+async function requireSuperAdmin(req: Req): Promise<AuthUserRow | Res> {
+  const u = await requireUser(req);
+  if ("status" in u) return u;
+  if (!u.email || u.email !== SUPER_ADMIN_EMAIL) {
+    return err(403, "forbidden", `仅超级管理员 (${SUPER_ADMIN_EMAIL}) 可访问`);
+  }
+  return u;
+}
+
+// ---- Fantasy Scoring Engine (shared with app/src/lib/fantasy.ts) ----
+const DEFAULT_FANTASY_WEIGHTS: Record<string, number> = {
+  min: 0, pts: 1, reb: 1.2, oreb: 0, dreb: 0, ast: 1.5, stl: 3, blk: 3, tov: -1,
+  pf: 0, fgm: 0, fga: 0, fg3m: 0, fg3a: 0, ftm: 0, fta: 0, plus_minus: 0,
+};
+
+function normalizeFantasyRules(input: any) {
+  const weights: Record<string, number> = { ...DEFAULT_FANTASY_WEIGHTS };
+  if (input && Array.isArray(input.stats)) {
+    for (const s of input.stats) {
+      if (s?.key && typeof s.weight === "number" && Number.isFinite(s.weight) && s.key in weights) {
+        weights[s.key] = s.weight;
+      }
+    }
+  }
+  const doubleDouble = typeof input?.doubleDouble === "number" && Number.isFinite(input.doubleDouble) ? input.doubleDouble : 1.5;
+  const tripleDouble = typeof input?.tripleDouble === "number" && Number.isFinite(input.tripleDouble) ? input.tripleDouble : 3;
+  return { weights, doubleDouble, tripleDouble, raw: input && Array.isArray(input.stats) ? input : null };
+}
+
+function calcPlayerFantasy(box: any, ruleInput: any) {
+  const norm = normalizeFantasyRules(ruleInput);
+  if (!box || box.dnp === true) {
+    return {
+      total: 0,
+      bonusPoints: 0,
+      bonusKey: undefined as string | undefined,
+      breakdown: { pts: 0, reb: 0, ast: 0, def: 0, fg3m: 0, tov: 0 },
+      dnp: !!box?.dnp,
+    };
+  }
+  const ptsOf = (k: string) => (Number(box[k]) || 0) * (norm.weights[k] || 0);
+  let sum = 0;
+  for (const k of Object.keys(norm.weights)) sum += ptsOf(k);
+
+  const pos10 = ["pts", "reb", "ast", "stl", "blk"].filter((k) => (Number(box[k]) || 0) >= 10).length;
+  const bonusKey = pos10 >= 3 ? "tripleDouble" : pos10 >= 2 ? "doubleDouble" : undefined;
+  const bonusPoints = bonusKey === "tripleDouble" ? norm.tripleDouble : bonusKey === "doubleDouble" ? norm.doubleDouble : 0;
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+
+  return {
+    total: round1(sum + bonusPoints),
+    bonusPoints: round1(bonusPoints),
+    bonusKey,
+    breakdown: {
+      pts: round1(ptsOf("pts")),
+      reb: round1(ptsOf("reb")),
+      ast: round1(ptsOf("ast")),
+      def: round1(ptsOf("stl") + ptsOf("blk")),
+      fg3m: round1(ptsOf("fg3m")),
+      tov: round1(ptsOf("tov")),
+    },
+    dnp: false,
+  };
+}
+
+// ---- 8. Admin & Cron Sync ----
 async function adminSyncStatus(req: Req): Promise<Res> {
   const auth = await requireSuperAdmin(req);
   if ("status" in auth) return auth;
@@ -592,6 +696,378 @@ async function adminSyncStatus(req: Req): Promise<Res> {
   }, "no-store");
 }
 
+async function adminSync(req: Req): Promise<Res> {
+  const auth = await requireSuperAdmin(req);
+  if ("status" in auth) return auth;
+  const body = parseBody(req);
+  const mode = body.mode === "schedule" ? "schedule" : body.mode === "full" ? "full" : "live";
+  const argv = mode === "schedule"
+    ? ["--provider=hupu", "--days-back=1", "--ahead=7", "--enrich=0", "--no-agg"]
+    : mode === "full"
+      ? ["--provider=hupu", "--days-back=1", "--ahead=3"]
+      : ["--provider=hupu", "--games-only", "--days-back=1", "--ahead=1"];
+  const result = await runSync(argv);
+  return json(200, { ok: true, mode, ...result }, "no-store");
+}
+
+async function cronSync(req: Req): Promise<Res> {
+  const cronSecret = process.env.CRON_SECRET;
+  const token = bearerToken(req);
+  const isVercelCron = !!req.headers?.["x-vercel-cron"];
+  if (cronSecret) {
+    if (token !== cronSecret) return err(401, "unauthorized", "invalid cron secret");
+  } else if (!isVercelCron) {
+    const auth = await requireSuperAdmin(req);
+    if ("status" in auth) return auth;
+  }
+  const result = await runSync(["--provider=hupu", "--games-only", "--days-back=1", "--ahead=2"]);
+  return json(200, { ok: true, ...result }, "no-store");
+}
+
+// ---- 9. Me, Groups (Rooms), Lineups & Matchups ----
+async function hydratePlayersByIds(ids: number[], season: number) {
+  if (!ids.length) return new Map<number, any>();
+  const rows = await q(`
+    SELECT p.id, p.name, p.name_zh, p.first_name, p.last_name, p.short_name, p.position, p.position_zh,
+      p.jersey, p.headshot_url, p.salary, p.injury_status,
+      ${TEAM_BRIEF("t")} AS team,
+      s.pts, s.reb, s.ast, s.stl, s.blk, s.min
+    FROM public.players p
+    LEFT JOIN public.teams t ON t.id = p.team_id
+    LEFT JOIN public.player_season_stats s ON s.player_id = p.id AND s.season = $2 AND s.season_type = 2
+    WHERE p.id = ANY($1::bigint[])
+  `, [ids, season]);
+  return new Map<number, any>(rows.map((r) => [Number(r.id), r]));
+}
+
+async function getMe(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const groups = await q(`
+    SELECT g.id, g.name, g.invite_code, g.owner_id, g.salary_cap, g.rules, g.created_at,
+      gm.role,
+      (SELECT count(*)::int FROM public.group_members x WHERE x.group_id = g.id) AS member_count
+    FROM public.groups g
+    JOIN public.group_members gm ON gm.group_id = g.id
+    WHERE gm.user_id = $1::uuid
+    ORDER BY gm.joined_at DESC
+  `, [user.id]);
+  return json(200, { user, groups }, "no-store");
+}
+
+async function createGroup(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const name = String(body.name || "").trim().slice(0, 40) || `${user.nickname} 的老友局`;
+  const cap = Math.min(300_000_000, Math.max(100_000_000, Number(body.salary_cap) || DEFAULT_SALARY_CAP));
+  const rules = body.rules && typeof body.rules === "object" ? body.rules : {};
+  const [group] = await q(
+    `INSERT INTO public.groups (name, owner_id, salary_cap, rules)
+     VALUES ($1, $2::uuid, $3, $4::jsonb)
+     RETURNING id, name, invite_code, owner_id, salary_cap, rules, created_at`,
+    [name, user.id, cap, JSON.stringify(rules)],
+  );
+  await q(
+    `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'owner') ON CONFLICT DO NOTHING`,
+    [group.id, user.id],
+  );
+  return json(200, { group: { ...group, role: "owner", member_count: 1 } }, "no-store");
+}
+
+async function joinGroup(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const code = String(body.code || "").trim().replace(/^#/, "");
+  if (!code) return err(400, "bad_code", "请输入房间邀请码");
+  const [group] = await q(
+    `SELECT id, name, invite_code, owner_id, salary_cap, rules, created_at
+     FROM public.groups WHERE lower(invite_code) = lower($1)`,
+    [code],
+  );
+  if (!group) return err(404, "not_found", `未找到邀请码为 #${code} 的房间`);
+  await q(
+    `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'member') ON CONFLICT DO NOTHING`,
+    [group.id, user.id],
+  );
+  const [{ cnt }] = await q<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.group_members WHERE group_id = $1`, [group.id]);
+  const role = group.owner_id === user.id ? "owner" : "member";
+  return json(200, { group: { ...group, role, member_count: cnt } }, "no-store");
+}
+
+async function updateGroupRules(req: Req, id: string): Promise<Res> {
+  if (!isId(id)) return err(400, "bad_id", "invalid group id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const [g] = await q(`SELECT id, owner_id, name, salary_cap, rules FROM public.groups WHERE id = $1`, [id]);
+  if (!g) return err(404, "not_found", "房间不存在");
+  if (g.owner_id !== user.id) return err(403, "forbidden", "仅房主可以修改房间规则");
+  const body = parseBody(req);
+  const nextName = body.name ? String(body.name).trim().slice(0, 40) : g.name;
+  const nextCap = body.salary_cap ? Math.min(300_000_000, Math.max(100_000_000, Number(body.salary_cap))) : g.salary_cap;
+  const nextRules = body.rules && typeof body.rules === "object" ? body.rules : g.rules;
+  const [updated] = await q(
+    `UPDATE public.groups SET name = $2, salary_cap = $3, rules = $4::jsonb WHERE id = $1
+     RETURNING id, name, invite_code, owner_id, salary_cap, rules, created_at`,
+    [id, nextName, nextCap, JSON.stringify(nextRules)],
+  );
+  return json(200, { group: { ...updated, role: "owner" } }, "no-store");
+}
+
+function extractSlotIds(rawSlots: any): Partial<Record<SlotKey, number>> {
+  const out: Partial<Record<SlotKey, number>> = {};
+  if (!rawSlots || typeof rawSlots !== "object") return out;
+  for (const k of LINEUP_SLOT_KEYS) {
+    const v = rawSlots[k];
+    const pid = typeof v === "object" && v !== null ? Number(v.player_id ?? v.id) : Number(v);
+    if (Number.isInteger(pid) && pid > 0) out[k] = pid;
+  }
+  return out;
+}
+
+async function getLineup(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const date = isDate(req.query.date) ? req.query.date! : etToday();
+  const groupId = isId(req.query.group_id) ? Number(req.query.group_id) : null;
+
+  const [row] = groupId
+    ? await q(`SELECT * FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
+    : await q(`SELECT * FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
+
+  if (!row) return json(200, { date, group_id: groupId, locked: false, total_salary: 0, slots: {} }, "no-store");
+
+  const slotIds = extractSlotIds(row.slots);
+  const pMap = await hydratePlayersByIds(Object.values(slotIds), await currentSeason());
+  const hydrated: Partial<Record<SlotKey, any>> = {};
+  for (const k of LINEUP_SLOT_KEYS) {
+    if (slotIds[k] && pMap.has(slotIds[k]!)) hydrated[k] = pMap.get(slotIds[k]!);
+  }
+  return json(200, {
+    id: row.id,
+    date: row.game_date,
+    group_id: row.group_id,
+    locked: row.locked,
+    total_salary: Number(row.total_salary) || 0,
+    slots: hydrated,
+  }, "no-store");
+}
+
+async function saveLineup(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const date = isDate(body.date) ? body.date : etToday();
+  const groupId = isId(String(body.group_id || "")) ? Number(body.group_id) : null;
+  const locked = !!body.locked;
+
+  let salaryCap = DEFAULT_SALARY_CAP;
+  if (groupId) {
+    const [gm] = await q(
+      `SELECT g.salary_cap FROM public.groups g JOIN public.group_members m ON m.group_id = g.id WHERE g.id = $1 AND m.user_id = $2::uuid`,
+      [groupId, user.id],
+    );
+    if (!gm) return err(403, "not_member", "你还不是该房间成员");
+    salaryCap = Number(gm.salary_cap) || DEFAULT_SALARY_CAP;
+  }
+
+  const slotIds = extractSlotIds(body.slots);
+  const pidList = Object.values(slotIds);
+  if (new Set(pidList).size !== pidList.length) return err(400, "duplicate_player", "同一名球员不能重复上阵");
+  if (locked && pidList.length < 5) return err(400, "incomplete_lineup", `请先选满 5 名球员 (${pidList.length}/5)`);
+
+  const pRows = pidList.length
+    ? await q(`SELECT id, salary, team_id FROM public.players WHERE id = ANY($1::bigint[])`, [pidList])
+    : [];
+  const pById = new Map<number, any>(pRows.map((p) => [Number(p.id), p]));
+  const totalSalary = pidList.reduce((sum, pid) => sum + (Number(pById.get(pid)?.salary) || 0), 0);
+
+  if (locked && totalSalary > salaryCap) {
+    return err(400, "over_cap", `阵容总薪资超出上限 ($${(salaryCap / 1e6).toFixed(1)}M)`);
+  }
+
+  // Check if any modified slot involves a player whose game on `date` already started
+  const [existing] = groupId
+    ? await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
+    : await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
+
+  const oldIds = extractSlotIds(existing?.slots);
+  const changedPids = new Set<number>();
+  for (const k of LINEUP_SLOT_KEYS) {
+    if (oldIds[k] !== slotIds[k]) {
+      if (oldIds[k]) changedPids.add(oldIds[k]!);
+      if (slotIds[k]) changedPids.add(slotIds[k]!);
+    }
+  }
+  if (changedPids.size > 0) {
+    const started = await q(`
+      SELECT p.id, p.name_zh, p.name, g.state
+      FROM public.players p
+      JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
+      WHERE p.id = ANY($1::bigint[]) AND g.state <> 'pre'
+      LIMIT 1
+    `, [Array.from(changedPids), date]);
+    if (started.length > 0) {
+      const sp = started[0];
+      return err(400, "game_started", `${sp.name_zh || sp.name} 的比赛已开始或结束，无法替换该槽位`);
+    }
+  }
+
+  const storedSlots: Record<string, { player_id: number; salary: number }> = {};
+  for (const k of LINEUP_SLOT_KEYS) {
+    if (slotIds[k]) storedSlots[k] = { player_id: slotIds[k]!, salary: Number(pById.get(slotIds[k]!)?.salary) || 0 };
+  }
+
+  const [saved] = await q(`
+    INSERT INTO public.lineups (user_id, game_date, group_id, slots, total_salary, locked)
+    VALUES ($1::uuid, $2::date, $3, $4::jsonb, $5, $6)
+    ON CONFLICT (user_id, game_date, group_id)
+    DO UPDATE SET slots = EXCLUDED.slots, total_salary = EXCLUDED.total_salary, locked = EXCLUDED.locked, version = public.lineups.version + 1
+    RETURNING id, game_date, group_id, total_salary, locked
+  `, [user.id, date, groupId, JSON.stringify(storedSlots), totalSalary, locked]);
+
+  return json(200, { ok: true, lineup: saved }, "no-store");
+}
+
+async function getMatchups(req: Req): Promise<Res> {
+  const date = isDate(req.query.date) ? req.query.date! : etToday();
+  const groupId = isId(req.query.group_id) ? Number(req.query.group_id) : null;
+  const user = await getAuthUser(req);
+
+  let group: any = null;
+  if (groupId) {
+    const [g] = await q(`SELECT id, name, invite_code, owner_id, salary_cap, rules FROM public.groups WHERE id = $1`, [groupId]);
+    if (!g) return err(404, "not_found", "房间不存在");
+    group = g;
+  }
+
+  const lineupRows = groupId
+    ? await q(`
+        SELECT l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
+        FROM public.lineups l
+        JOIN public.users u ON u.id = l.user_id
+        WHERE l.game_date = $1::date AND l.group_id = $2
+      `, [date, groupId])
+    : user
+      ? await q(`
+          SELECT l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
+          FROM public.lineups l
+          JOIN public.users u ON u.id = l.user_id
+          WHERE l.game_date = $1::date AND l.user_id = $2::uuid AND l.group_id IS NULL
+        `, [date, user.id])
+      : [];
+
+  const allPlayerIds = new Set<number>();
+  const parsedEntries = lineupRows.map((r) => {
+    const slotIds = extractSlotIds(r.slots);
+    Object.values(slotIds).forEach((pid) => pid && allPlayerIds.add(pid));
+    return { ...r, slotIds };
+  });
+
+  const pMap = await hydratePlayersByIds(Array.from(allPlayerIds), await currentSeason());
+
+  // Fetch real games & box scores for `date`
+  const pidArray = Array.from(allPlayerIds);
+  const realStatsRows = pidArray.length
+    ? await q(`
+        SELECT p.id AS player_id,
+          g.id AS game_id, g.state AS game_state, g.status_zh, g.status_detail, g.period, g.clock, g.start_time,
+          s.dnp, s.dnp_reason, s.minutes, s.pts, s.reb, s.oreb, s.dreb, s.ast, s.stl, s.blk, s.tov, s.pf,
+          s.fgm, s.fga, s.fg3m, s.fg3a, s.ftm, s.fta, s.plus_minus
+        FROM public.players p
+        LEFT JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
+        LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
+        WHERE p.id = ANY($1::bigint[])
+      `, [pidArray, date])
+    : [];
+
+  const boxByPlayer = new Map<number, any>();
+  for (const r of realStatsRows) {
+    const state = r.game_state || "none";
+    const statusText = state === "final"
+      ? "已结束"
+      : state === "in"
+        ? `进行中 ${r.period ? `Q${r.period}` : ""} ${r.clock || ""}`.trim()
+        : state === "pre"
+          ? "未开赛"
+          : "今日无赛程";
+    const hasStats = r.pts !== null || r.minutes !== null || r.dnp === true;
+    boxByPlayer.set(Number(r.player_id), {
+      game_id: r.game_id ? Number(r.game_id) : null,
+      game_state: state,
+      status: state === "in" ? "live" : state === "final" ? "final" : "pre",
+      statusText,
+      dnp: !!r.dnp,
+      dnp_reason: r.dnp_reason ?? null,
+      min: Number(r.minutes) || 0,
+      pts: Number(r.pts) || 0,
+      reb: Number(r.reb) || 0,
+      oreb: Number(r.oreb) || 0,
+      dreb: Number(r.dreb) || 0,
+      ast: Number(r.ast) || 0,
+      stl: Number(r.stl) || 0,
+      blk: Number(r.blk) || 0,
+      tov: Number(r.tov) || 0,
+      pf: Number(r.pf) || 0,
+      fgm: Number(r.fgm) || 0,
+      fga: Number(r.fga) || 0,
+      fg3m: Number(r.fg3m) || 0,
+      fg3a: Number(r.fg3a) || 0,
+      ftm: Number(r.ftm) || 0,
+      fta: Number(r.fta) || 0,
+      plus_minus: Number(r.plus_minus) || 0,
+      fg: hasStats ? `${Number(r.fgm) || 0}/${Number(r.fga) || 0}` : "0/0",
+      has_stats: hasStats,
+    });
+  }
+
+  const rules = group?.rules || {};
+  const entries = parsedEntries.map((e) => {
+    let totalScore = 0;
+    let liveCount = 0;
+    const agg = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 };
+    const slotItems: Record<string, any> = {};
+
+    for (const k of LINEUP_SLOT_KEYS) {
+      const pid = e.slotIds[k];
+      if (!pid || !pMap.has(pid)) continue;
+      const player = pMap.get(pid);
+      const box = boxByPlayer.get(pid) || {
+        game_state: "none", status: "pre", statusText: "今日无赛程", dnp: false,
+        min: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fg3m: 0, fg: "0/0", has_stats: false,
+      };
+      if (box.game_state === "in") liveCount++;
+      const score = calcPlayerFantasy(box, rules);
+      totalScore += score.total;
+      agg.pts += box.pts; agg.reb += box.reb; agg.ast += box.ast;
+      agg.stl += box.stl; agg.blk += box.blk; agg.tov += box.tov;
+      slotItems[k] = { player, box, score };
+    }
+
+    return {
+      user_id: e.user_id,
+      nickname: e.nickname,
+      avatar_url: e.avatar_url,
+      is_me: user ? e.user_id === user.id : false,
+      locked: e.locked,
+      salary: Number(e.total_salary) || 0,
+      live_count: liveCount,
+      score: Math.round(totalScore * 10) / 10,
+      agg,
+      slot_items: slotItems,
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  return json(200, {
+    date,
+    group,
+    salary_cap: group ? Number(group.salary_cap) : DEFAULT_SALARY_CAP,
+    rules: group?.rules || null,
+    entries,
+  }, "no-store");
+}
+
 // ---- Router ----
 export async function route(req: Req): Promise<Res> {
   if (req.method === "OPTIONS") return { status: 204, headers: CORS, body: "" };
@@ -599,7 +1075,19 @@ export async function route(req: Req): Promise<Res> {
   try {
     if (p === "/api/v1/health") return json(200, { ok: true, db: "ok", time: new Date().toISOString() }, "no-store");
     if (p === "/api/v1/meta") return await meta();
+    if (p === "/api/v1/cron/sync") return await cronSync(req);
     if (p === "/api/v1/admin/sync-status") return await adminSyncStatus(req);
+    if (p === "/api/v1/admin/sync" && req.method === "POST") return await adminSync(req);
+
+    if (p === "/api/v1/me") return await getMe(req);
+    if (p === "/api/v1/groups" && req.method === "POST") return await createGroup(req);
+    if (p === "/api/v1/groups/join" && req.method === "POST") return await joinGroup(req);
+    let m = /^\/api\/v1\/groups\/([^/]+)\/rules$/.exec(p);
+    if (m && req.method === "PUT") return await updateGroupRules(req, m[1]);
+    if (p === "/api/v1/lineups" && req.method === "GET") return await getLineup(req);
+    if (p === "/api/v1/lineups" && req.method === "PUT") return await saveLineup(req);
+    if (p === "/api/v1/matchups") return await getMatchups(req);
+
     if (p === "/api/v1/teams") return await teams(req);
     if (p === "/api/v1/standings") return await standings(req);
     if (p === "/api/v1/stats/teams") return await teamStats(req);
@@ -608,7 +1096,7 @@ export async function route(req: Req): Promise<Res> {
     if (p === "/api/v1/games") return await games(req);
     if (p === "/api/v1/injuries") return await injuries();
 
-    let m = /^\/api\/v1\/teams\/([^/]+)$/.exec(p);
+    m = /^\/api\/v1\/teams\/([^/]+)$/.exec(p);
     if (m) return await teamDetail(req, m[1]);
 
     m = /^\/api\/v1\/players\/([^/]+)\/gamelog$/.exec(p);

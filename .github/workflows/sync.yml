@@ -1,0 +1,36 @@
+name: Sync NBA Data
+
+on:
+  schedule:
+    # Every 15 min during US evening / live NBA game window (UTC 23:00-07:59)
+    - cron: '*/15 0-7,23 * * *'
+    # Daily schedule + standings + injuries refresh at 12:00 UTC (07:00 ET)
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode: live (games-only) or full (teams+players+schedule)'
+        required: false
+        default: 'live'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.DATABASE_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package.json
+      - run: npm install --no-audit --no-fund
+      - name: Run NBA sync
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ "${{ github.event.inputs.mode }}" = "full" ] || [ "${{ github.event.schedule }}" = "0 12 * * *" ]; then
+            npx tsx sync/src/sync.ts --provider=hupu --days-back=1 --ahead=7
+          else
+            npx tsx sync/src/sync.ts --provider=hupu --games-only --days-back=1 --ahead=1
+          fi

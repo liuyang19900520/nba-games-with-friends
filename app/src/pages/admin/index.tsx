@@ -3,6 +3,7 @@ import Taro from '@tarojs/taro'
 import { useEffect, useState } from 'react'
 import { loadAuthSession, isSuperAdmin, SUPER_ADMIN_EMAIL, startGoogleOAuth } from '../../lib/supabaseAuth'
 import { go } from '../../lib/hooks'
+import { api } from '../../lib/api'
 import './index.less'
 
 const API_BASE = (typeof process !== 'undefined' && process.env.TARO_APP_API_BASE) || ''
@@ -10,6 +11,7 @@ const API_BASE = (typeof process !== 'undefined' && process.env.TARO_APP_API_BAS
 export default function AdminSync() {
   const [session] = useState(() => loadAuthSession())
   const [loading, setLoading] = useState(false)
+  const [syncing, setSyncing] = useState('')
   const [err, setErr] = useState('')
   const [data, setData] = useState<any>(null)
 
@@ -34,6 +36,21 @@ export default function AdminSync() {
       setErr(e?.errMsg || e?.message || '请求失败')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const triggerSync = async (mode: 'live' | 'schedule') => {
+    if (syncing) return
+    setSyncing(mode)
+    setErr('')
+    try {
+      const res = await api.adminSync(mode)
+      Taro.showToast({ title: `同步完成：${res.items || 0} 条 (${res.scope})`, icon: 'success' })
+      await fetchStatus()
+    } catch (e: any) {
+      setErr(e?.message || '同步失败')
+    } finally {
+      setSyncing('')
     }
   }
 
@@ -76,8 +93,16 @@ export default function AdminSync() {
             管理员：{session?.user?.email} · 美东今日：{data?.today_et || '—'}
           </Text>
         </View>
-        <View className='btn sm primary' onClick={fetchStatus}>
-          <Text>{loading ? '刷新中...' : '↻ 刷新'}</Text>
+        <View className='row' style={{ gap: '6px' }}>
+          <View className='btn sm primary' onClick={() => triggerSync('live')}>
+            <Text>{syncing === 'live' ? '同步中...' : '⚡ 同步今日'}</Text>
+          </View>
+          <View className='btn sm ghost' onClick={() => triggerSync('schedule')}>
+            <Text>{syncing === 'schedule' ? '同步中...' : '7天赛程'}</Text>
+          </View>
+          <View className='btn sm ghost' onClick={fetchStatus}>
+            <Text>{loading ? '...' : '↻'}</Text>
+          </View>
         </View>
       </View>
 
