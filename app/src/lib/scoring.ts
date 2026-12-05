@@ -56,7 +56,7 @@ export interface DailyBox {
   tov: number
   fg3m: number
   fg: string
-  status: 'live' | 'final'
+  status: 'pre' | 'live' | 'final'
   statusText: string
 }
 
