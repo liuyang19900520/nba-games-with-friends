@@ -238,13 +238,50 @@ async function main() {
       assert(status === 200 && data?.locked === true && Object.keys(data?.slots || {}).length === 5, `Get lineup failed (${status}): ${JSON.stringify(data)}`);
     });
 
-    await test('GET /api/v1/matchups returns room leaderboard & slot_items', async () => {
+    await test('GET /api/v1/matchups returns room leaderboard, members & slot_items', async () => {
       const { status, data } = await req(`/api/v1/matchups?date=${testDate}&group_id=${testGroup.id}`, { token });
       assert(status === 200 && Array.isArray(data?.entries) && data.entries.length >= 1, `Matchups failed (${status}): ${JSON.stringify(data)}`);
+      assert(Array.isArray(data?.members) && data.members.length >= 1, `Missing members array in matchups`);
       const me = data.entries.find((e) => e.is_me);
       assert(me && Object.keys(me.slot_items || {}).length === 5, `Missing my slot_items in matchups`);
     });
+
+    await test('PUT /api/v1/lineups rejects swapping a player whose game already started/finished (400 game_started)', async () => {
+      const today = metaData?.today_et || new Date().toISOString().slice(0, 10);
+      const from = new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10);
+      const { data: gData } = await req(`/api/v1/games?from=${from}&to=${today}`);
+      const finalGame = (gData?.games || []).find((g) => g.state === 'final');
+      if (!finalGame) return;
+      const { data: gd } = await req(`/api/v1/games/${finalGame.id}`);
+      const played = (gd?.box || []).flatMap((b) => b.players || []).find((p) => !p.dnp && p.pts > 0);
+      if (!played) return;
+      const { status, data } = await req('/api/v1/lineups', {
+        method: 'PUT',
+        token,
+        body: { date: finalGame.date, group_id: testGroup.id, slots: { C: played.player_id }, locked: false },
+      });
+      assert(status === 400 && data?.error?.code === 'game_started', `Expected 400 game_started, got ${status}: ${JSON.stringify(data)}`);
+    });
   }
+
+  // 4. Real Box-Score Fantasy Scoring Math Verification (on latest final game date)
+  await test('GET /api/v1/matchups computes real box-score fantasy points accurately', async () => {
+    const today = metaData?.today_et || new Date().toISOString().slice(0, 10);
+    const from = new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10);
+    const { data: gData } = await req(`/api/v1/games?from=${from}&to=${today}`);
+    const finalGame = (gData?.games || []).find((g) => g.state === 'final');
+    assert(finalGame, 'Need at least 1 final game in last 10 days');
+    const { data: gd } = await req(`/api/v1/games/${finalGame.id}`);
+    const scorers = (gd?.box || []).flatMap((b) => b.players || []).filter((p) => !p.dnp && (p.pts || 0) > 0).slice(0, 5);
+    assert(scorers.length === 5, `Need 5 non-DNP scorers in game ${finalGame.id}`);
+    const slotsQs = `C:${scorers[0].player_id},F1:${scorers[1].player_id},F2:${scorers[2].player_id},G1:${scorers[3].player_id},G2:${scorers[4].player_id}`;
+    const { status, data } = await req(`/api/v1/matchups?date=${finalGame.date}&slots=${encodeURIComponent(slotsQs)}`);
+    assert(status === 200 && data?.entries?.length === 1, `Real box matchups failed: ${status}`);
+    const entry = data.entries[0];
+    assert(entry.score > 0, `Expected positive fantasy score on final game, got ${entry.score}`);
+    const cItem = entry.slot_items?.C;
+    assert(cItem?.box?.game_state === 'final' && cItem?.box?.pts === scorers[0].pts, `Box score mismatch for C`);
+  });
 
   console.log(`\n📊 Summary: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
   if (failed > 0) process.exit(1);
