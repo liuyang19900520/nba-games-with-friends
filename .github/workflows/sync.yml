@@ -2,8 +2,8 @@ name: Sync NBA Data
 
 on:
   schedule:
-    # Every 15 min during US evening / live NBA game window (UTC 23:00-07:59)
-    - cron: '*/15 0-7,23 * * *'
+    # Every 5 min during NBA game windows (UTC 18:00-07:59 covers weekend matinees + evening/late games)
+    - cron: '*/5 0-7,18-23 * * *'
     # Daily schedule + standings + injuries + season averages refresh at 12:00 UTC (07:00 ET)
     - cron: '0 12 * * *'
   workflow_dispatch:

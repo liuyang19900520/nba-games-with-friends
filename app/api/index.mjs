@@ -2601,11 +2601,25 @@ async function getMatchups(req) {
       slot_items: slotItems
     };
   }).sort((a, b) => b.score - a.score);
+  const members = groupId ? (await q(`
+        SELECT gm.user_id, gm.role, u.nickname, u.avatar_url
+        FROM public.group_members gm
+        JOIN public.users u ON u.id = gm.user_id
+        WHERE gm.group_id = $1
+        ORDER BY gm.joined_at ASC
+      `, [groupId])).map((m) => ({
+    user_id: m.user_id,
+    nickname: m.nickname,
+    avatar_url: m.avatar_url,
+    role: m.role,
+    has_lineup: entries.some((e) => e.user_id === m.user_id)
+  })) : [];
   return json(200, {
     date,
     group,
     salary_cap: group ? Number(group.salary_cap) : DEFAULT_SALARY_CAP,
     rules: group?.rules || null,
+    members,
     entries
   }, "no-store");
 }

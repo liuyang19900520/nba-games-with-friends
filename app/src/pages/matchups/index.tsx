@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
-import { etToday, money } from '../../lib/fmt'
+import { addDays, etToday, money } from '../../lib/fmt'
 import { headshotOf } from '../../lib/teams'
 import { fullName, tableName } from '../../lib/names'
 import { FantasyRules, normalizeRules } from '../../lib/fantasy'
@@ -34,6 +34,7 @@ export default function Matchups() {
   const [rule, setRule] = useState<FantasyRules>(() => loadRule())
   const [room, setRoom] = useState<RoomState>(() => loadRoom())
   const [groups, setGroups] = useState<any[]>([])
+  const [gameDate, setGameDate] = useState<string>(() => loadLineup().date || TODAY)
   const [matchupData, setMatchupData] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
@@ -41,14 +42,14 @@ export default function Matchups() {
   const [newRoomName, setNewRoomName] = useState('')
   const [selectedUserId, setSelectedUserId] = useState('')
 
-  const gameDate = saved.date || TODAY
-
   const buildSlotsQs = (s: Record<string, any>) =>
     LINEUP_SLOTS.map((k) => (s[k.key]?.id ? `${k.key}:${s[k.key].id}` : '')).filter(Boolean).join(',')
 
-  const loadAll = async (targetRoomId?: number | null) => {
-    setLoading(true)
-    setErr('')
+  const loadAll = async (targetRoomId?: number | null, silent = false) => {
+    if (!silent) {
+      setLoading(true)
+      setErr('')
+    }
     try {
       let activeRoomId = targetRoomId !== undefined ? targetRoomId : room.id
       if (auth?.access_token) {
@@ -105,9 +106,9 @@ export default function Matchups() {
       const data = await api.matchups(gameDate, activeRoomId || null, slotsQs)
       setMatchupData(data)
     } catch (e: any) {
-      setErr(e?.message || '加载失败')
+      if (!silent) setErr(e?.message || '加载失败')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -115,8 +116,16 @@ export default function Matchups() {
     loadAll()
   }, [gameDate, auth?.access_token])
 
+  const hasLiveGames = (matchupData?.entries || []).some((e: any) => (e.live_count || 0) > 0)
+  useEffect(() => {
+    if (!hasLiveGames) return
+    const timer = setInterval(() => { loadAll(undefined, true) }, 60000)
+    return () => clearInterval(timer)
+  }, [hasLiveGames, gameDate, room.id, auth?.access_token])
+
   useDidShow(() => {
-    setSaved(loadLineup())
+    const nextSaved = loadLineup()
+    setSaved(nextSaved)
     setRule(loadRule())
     setRoom(loadRoom())
   })
@@ -235,9 +244,15 @@ export default function Matchups() {
         <View className='mu-top'>
           <View>
             <Text className='h-title'>{zh() ? '赛日计分与好友对战' : 'Matchups & Scoring'}</Text>
-            <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-              🏀 {room.name}{room.code ? ` #${room.code}` : ''} · {gameDate}
-            </Text>
+            <View className='row' style={{ gap: '8px', marginTop: '4px', alignItems: 'center' }}>
+              <Text className='dim small'>🏀 {room.name}{room.code ? ` #${room.code}` : ''}</Text>
+              <View className='row' style={{ gap: '4px', alignItems: 'center' }}>
+                <Text className='blue small' onClick={() => setGameDate(addDays(gameDate, -1))}>‹</Text>
+                <Text className='small' style={{ color: '#e2e8f0' }}>{gameDate}</Text>
+                <Text className='blue small' onClick={() => setGameDate(addDays(gameDate, 1))}>›</Text>
+              </View>
+              {hasLiveGames && <Text className='live-t' style={{ fontSize: '11px' }}>● LIVE</Text>}
+            </View>
           </View>
           <View className='btn sm ghost' onClick={() => loadAll()}>
             {loading ? (zh() ? '刷新中...' : '...') : (zh() ? '↻ 刷新赛况' : '↻ Refresh')}
@@ -500,6 +515,16 @@ export default function Matchups() {
                   )
                 })
               )}
+              {(matchupData?.members || []).filter((m: any) => !m.has_lineup).map((m: any) => (
+                <View key={m.user_id} className='lb-row' style={{ opacity: 0.65 }}>
+                  <Text className='lb-rank'>—</Text>
+                  <View className='flex1'>
+                    <Text className='bold' style={{ color: '#cbd5e1', fontSize: '13px' }}>{m.nickname}</Text>
+                    <Text className='dim small' style={{ display: 'block' }}>{m.role === 'owner' ? (zh() ? '房主 · 待选阵' : 'Owner · Pending') : (zh() ? '成员 · 待选阵' : 'Member · Pending')}</Text>
+                  </View>
+                  <Text className='dim small'>{zh() ? '未选阵' : 'Pending'}</Text>
+                </View>
+              ))}
             </View>
 
             {myEntry && oppEntry && (

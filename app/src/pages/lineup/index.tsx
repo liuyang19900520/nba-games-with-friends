@@ -48,6 +48,16 @@ export default function Lineup() {
   const night = pre.length ? pre[0].date : null
   const tonight = pre.filter((g: any) => g.date === night)
   const gameDay = night || TODAY
+  const startedTeamIds = useMemo(() => {
+    const s = new Set<number>()
+    for (const g of (games.data?.games || [])) {
+      if (g.date === gameDay && g.state !== 'pre' && g.status !== 'scheduled') {
+        if (g.home?.id) s.add(Number(g.home.id))
+        if (g.away?.id) s.add(Number(g.away.id))
+      }
+    }
+    return s
+  }, [games.data, gameDay])
 
   // Sync active room and saved lineup from backend when signed in
   useEffect(() => {
@@ -228,13 +238,21 @@ export default function Lineup() {
         <Image className='court-bg' src={asset('/img/court.png')} mode='scaleToFill' />
         {SLOTS.map((s) => {
           const p = slots[s.key]
+          const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
           return (
-            <View key={s.key} className={'slot ' + s.cls} onClick={() => !locked && setOpen(s.key)}>
+            <View key={s.key} className={'slot ' + s.cls} onClick={() => {
+              if (locked) return
+              if (tipLocked) {
+                Taro.showToast({ title: zh() ? `${fullName(p)} 比赛已开始，无法替换` : 'Game already started', icon: 'none' })
+                return
+              }
+              setOpen(s.key)
+            }}>
               <View className={'slot-c' + (p ? ' filled' : '')}>
                 {p ? <Img src={headshotOf(p)} size={44} /> : <Text className='slot-plus'>+</Text>}
                 {p?.salary ? <Text className='slot-sal'>{`$${(Number(p.salary) / 1e6).toFixed(1)}M`}</Text> : null}
               </View>
-              <Text className='slot-l'>{p ? tableName(p) : s.base}</Text>
+              <Text className='slot-l'>{tipLocked ? '🔒 ' : ''}{p ? tableName(p) : s.base}</Text>
             </View>
           )
         })}
@@ -279,12 +297,15 @@ export default function Lineup() {
 
       {/* Picked Players */}
       <View className='lu-sec'>
-        {picked.map((p) => (
-          <PickedCard key={p.id} p={p} locked={locked} onRemove={() => {
-            if (locked) return
-            setSlots((s) => { const n = { ...s }; (Object.keys(n) as Slot[]).forEach((k) => { if (n[k]?.id === p.id) delete n[k] }); return n })
-          }} />
-        ))}
+        {picked.map((p) => {
+          const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
+          return (
+            <PickedCard key={p.id} p={p} locked={locked || tipLocked} tipLocked={tipLocked} onRemove={() => {
+              if (locked || tipLocked) return
+              setSlots((s) => { const n = { ...s }; (Object.keys(n) as Slot[]).forEach((k) => { if (n[k]?.id === p.id) delete n[k] }); return n })
+            }} />
+          )
+        })}
         <View className='lu-links'>
           <Text className='blue small' onClick={() => go('/pages/teams/index')}>{t('allTeams')} ›</Text>
           <Text className='dim small'>{auth ? (zh() ? '☁️ 已连接云端同步' : '☁️ Cloud synced') : (zh() ? '本地草稿 · 登录后同步好友局' : 'Local draft · Sign in to sync')}</Text>
@@ -324,13 +345,13 @@ export default function Lineup() {
   )
 }
 
-function PickedCard({ p, locked, onRemove }: { p: any; locked: boolean; onRemove: () => void }) {
+function PickedCard({ p, locked, tipLocked, onRemove }: { p: any; locked: boolean; tipLocked?: boolean; onRemove: () => void }) {
   return (
     <View className='pc card'>
       <Img src={headshotOf(p)} size={40} />
       <View className='flex1' onClick={() => go(`/pages/player/index?id=${p.id}`)}>
-        <Text className='pc-n'>{fullName(p)}</Text>
-        <Text className='dim small'>{teamName(p.team)} · {(zh() && p.position_zh) || p.position}</Text>
+        <Text className='pc-n'>{fullName(p)}{tipLocked ? ' 🔒' : ''}</Text>
+        <Text className='dim small'>{teamName(p.team)} · {(zh() && p.position_zh) || p.position}{tipLocked ? (zh() ? ' · 已开赛' : ' · Started') : ''}</Text>
       </View>
       <Stats p={p} />
       {!locked && <Text className='dim pc-x' onClick={onRemove}>✕</Text>}
