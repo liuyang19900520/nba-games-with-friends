@@ -4,7 +4,15 @@
 .err { color: @red; font-weight: 700; }
 
 .mu-h { padding: 10px 12px 4px; }
-.mu-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mu-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.mu-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.mu-date-nav { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex-shrink: 0; }
+.mu-date-txt { white-space: nowrap; font-variant-numeric: tabular-nums; color: #e2e8f0; }
+.mu-status-pill { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
+.mu-status-pill.final { background: rgba(52,211,153,.18); color: #34D399; }
+.mu-status-pill.live { background: rgba(239,68,68,.18); color: #F87171; }
+.mu-status-pill.missing { background: rgba(245,166,35,.2); color: @orange; }
+.mu-status-pill.pending { background: rgba(122,139,153,.2); color: @dim; }
 .mu-sec { padding: 6px 12px 12px; }
 .mu-empty { margin: 16px 12px; padding: 20px 14px; text-align: center; }
 

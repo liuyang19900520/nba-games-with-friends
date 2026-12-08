@@ -29,7 +29,7 @@ function URLSearchParamsLite(qs: string): any {
 
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg) } }
 
-async function transport(path: string): Promise<any> {
+async function transport(path: string, fresh = false): Promise<any> {
   if (MODE === 'mock') {
     const r = await Taro.request({ url: `${STATIC_BASE}/mock/${snapshotPath(path)}`, method: 'GET', timeout: 15000 })
     if (r.statusCode >= 400 || typeof r.data !== 'object') throw new ApiError(404, '演示数据中没有该内容 (not in mock data)')
@@ -42,7 +42,12 @@ async function transport(path: string): Promise<any> {
     if (res.status && res.status >= 400) throw new ApiError(res.status, res.body?.error?.message || 'error')
     return res.body ?? res
   }
-  const r = await Taro.request({ url: BASE + path, method: 'GET', timeout: 15000 })
+  const r = await Taro.request({
+    url: BASE + path,
+    method: 'GET',
+    ...(fresh ? { header: { 'cache-control': 'no-cache' } } : {}),
+    timeout: 15000,
+  })
   if (r.statusCode >= 400) throw new ApiError(r.statusCode, (r.data as any)?.error?.message || `HTTP ${r.statusCode}`)
   return r.data
 }
@@ -63,18 +68,20 @@ export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DEL
   return r.data as T
 }
 
-/** GET with cache. ttl seconds (default 60). */
-export async function get<T = any>(path: string, ttl = 60): Promise<T> {
+/** GET with cache. ttl seconds (default 60). Set fresh=true to bypass local cache for live polling. */
+export async function get<T = any>(path: string, ttl = 60, fresh = false): Promise<T> {
   const now = Date.now()
-  const m = mem.get(path)
-  if (m && now - m.t < ttl * 1000) return m.v
-  if (!m) {
-    try {
-      const s = Taro.getStorageSync('api:' + path)
-      if (s && now - s.t < ttl * 1000) { mem.set(path, s); return s.v }
-    } catch (e) { /* ignore */ }
+  if (!fresh) {
+    const m = mem.get(path)
+    if (m && now - m.t < ttl * 1000) return m.v
+    if (!m) {
+      try {
+        const s = Taro.getStorageSync('api:' + path)
+        if (s && now - s.t < ttl * 1000) { mem.set(path, s); return s.v }
+      } catch (e) { /* ignore */ }
+    }
   }
-  const v = await transport(path)
+  const v = await transport(path, fresh)
   const entry = { t: now, v }
   mem.set(path, entry)
   try { Taro.setStorageSync('api:' + path, entry) } catch (e) { /* quota: ignore */ }
@@ -83,11 +90,11 @@ export async function get<T = any>(path: string, ttl = 60): Promise<T> {
 
 export const api = {
   meta: () => get('/api/v1/meta', 3600),
-  games: (date: string) => get(`/api/v1/games?date=${date}`, 30),
-  gamesRange: (from: string, to: string) => get(`/api/v1/games?from=${from}&to=${to}`, 60),
+  games: (date: string, fresh = false) => get(`/api/v1/games?date=${date}`, 30, fresh),
+  gamesRange: (from: string, to: string, fresh = false) => get(`/api/v1/games?from=${from}&to=${to}`, 60, fresh),
   teamStats: (season: number) => get(`/api/v1/stats/teams?season=${season}`, 600),
   allPlayers: () => get('/api/v1/players?limit=600', 3600),
-  game: (id: string) => get(`/api/v1/games/${id}`, 30),
+  game: (id: string, fresh = false) => get(`/api/v1/games/${id}`, 30, fresh),
   teams: () => get('/api/v1/teams', 600),
   team: (id: string) => get(`/api/v1/teams/${id}`, 300),
   standings: (season?: number) => get(`/api/v1/standings${season ? `?season=${season}` : ''}`, 300),
@@ -98,6 +105,11 @@ export const api = {
   leaders: (season: number, type: number, category: string, limit = 30) => get(`/api/v1/leaders?season=${season}&season_type=${type}&category=${category}&limit=${limit}`, 300),
   injuries: () => get('/api/v1/injuries', 300),
   me: () => requestAuth('GET', '/api/v1/me'),
+  friends: () => requestAuth('GET', '/api/v1/friends'),
+  requestFriend: (friend_code: string) => requestAuth('POST', '/api/v1/friends/request', { friend_code }),
+  respondFriend: (id: number | string, action: 'accept' | 'decline') => requestAuth('POST', `/api/v1/friends/${id}/respond`, { action }),
+  inviteFriendToGroup: (groupId: number | string, friend_user_id: string) => requestAuth('POST', `/api/v1/groups/${groupId}/invite-friend`, { friend_user_id }),
+  history: () => requestAuth('GET', '/api/v1/history'),
   createGroup: (body: { name: string; salary_cap?: number; rules?: any }) => requestAuth('POST', '/api/v1/groups', body),
   joinGroup: (code: string) => requestAuth('POST', '/api/v1/groups/join', { code }),
   updateGroupRules: (id: number | string, body: { name?: string; salary_cap?: number; rules?: any }) => requestAuth('PUT', `/api/v1/groups/${id}/rules`, body),

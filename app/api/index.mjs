@@ -1057,6 +1057,198 @@ var HupuProvider = class {
   }
 };
 
+// sync/src/providers/espn.ts
+var BASE2 = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
+var HEADERS3 = { "User-Agent": "Mozilla/5.0", Accept: "application/json" };
+var ABBR_MAP = {
+  GS: "GSW",
+  NO: "NOP",
+  NY: "NYK",
+  SA: "SAS",
+  UTAH: "UTA",
+  WSH: "WAS"
+};
+var normAbbr = (a) => {
+  const u = String(a || "").toUpperCase();
+  return ABBR_MAP[u] || u;
+};
+function dateRange2(from, to) {
+  const out = [];
+  const d = /* @__PURE__ */ new Date(`${from}T00:00:00Z`);
+  const end = /* @__PURE__ */ new Date(`${to}T00:00:00Z`);
+  while (d <= end && out.length < 15) {
+    out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+var toInt = (v) => {
+  if (v == null || v === "" || v === "--") return 0;
+  const n = parseInt(String(v).replace("+", ""), 10);
+  return Number.isFinite(n) ? n : 0;
+};
+var parsePair2 = (v) => {
+  const parts = String(v || "").split("-");
+  return [toInt(parts[0]), toInt(parts[1])];
+};
+async function fetchJson(url2) {
+  const res = await fetch(url2, { headers: HEADERS3, signal: AbortSignal.timeout(15e3) });
+  if (!res.ok) throw new Error(`ESPN ${url2} -> HTTP ${res.status}`);
+  return res.json();
+}
+var EspnProvider = class {
+  name = "espn";
+  discoveredPlayers = /* @__PURE__ */ new Map();
+  async fetchTeams() {
+    const data = await fetchJson(`${BASE2}/teams`);
+    const list = data?.sports?.[0]?.leagues?.[0]?.teams || [];
+    return list.map(({ team: t }) => ({
+      externalId: String(t.id),
+      abbr: normAbbr(t.abbreviation)
+    }));
+  }
+  async fetchPlayers() {
+    return Array.from(this.discoveredPlayers.values());
+  }
+  async fetchRosterForTeams(espnTeamIds) {
+    const out = [];
+    for (const tid of espnTeamIds) {
+      const data = await fetchJson(`${BASE2}/teams/${tid}/roster`);
+      const teamAbbr = normAbbr(data?.team?.abbreviation);
+      for (const a of data?.athletes || []) {
+        const extId = String(a.id);
+        const p = {
+          externalId: extId,
+          teamAbbr,
+          name: String(a.fullName || a.displayName || "").trim(),
+          firstName: a.firstName || void 0,
+          lastName: a.lastName || void 0,
+          shortName: a.shortName || void 0,
+          position: a.position?.abbreviation || void 0,
+          jersey: a.jersey ? String(a.jersey) : void 0,
+          headshotUrl: a.headshot?.href || void 0,
+          salary: a.contract?.salary ? Number(a.contract.salary) : void 0,
+          isActive: true
+        };
+        this.discoveredPlayers.set(extId, p);
+        out.push(p);
+      }
+    }
+    return out;
+  }
+  async fetchGames(fromDate, toDate) {
+    const out = [];
+    for (const d of dateRange2(fromDate, toDate)) {
+      const ymd = d.replace(/-/g, "");
+      const data = await fetchJson(`${BASE2}/scoreboard?dates=${ymd}&limit=100`);
+      for (const ev of data?.events || []) {
+        const comp = ev.competitions?.[0];
+        if (!comp) continue;
+        const h = comp.competitors?.find((c) => c.homeAway === "home");
+        const a = comp.competitors?.find((c) => c.homeAway === "away");
+        if (!h || !a) continue;
+        const rawState = ev.status?.type?.state;
+        const state = rawState === "post" ? "final" : rawState === "in" ? "in" : "pre";
+        const status = state === "final" ? "final" : state === "in" ? "live" : "scheduled";
+        out.push({
+          externalId: String(ev.id),
+          season: Number(ev.season?.year) || 2027,
+          seasonType: Number(ev.season?.type) || 2,
+          gameDate: d,
+          startTime: ev.date || `${d}T00:00:00Z`,
+          homeAbbr: normAbbr(h.team?.abbreviation),
+          awayAbbr: normAbbr(a.team?.abbreviation),
+          state,
+          status,
+          statusDetail: ev.status?.type?.shortDetail || ev.status?.type?.description || void 0,
+          period: Number(ev.status?.period) || 0,
+          clock: ev.status?.displayClock || void 0,
+          homeScore: state === "pre" ? 0 : toInt(h.score),
+          awayScore: state === "pre" ? 0 : toInt(a.score),
+          homeRecord: h.records?.[0]?.summary || void 0,
+          awayRecord: a.records?.[0]?.summary || void 0,
+          meta: { espn_event_id: String(ev.id) }
+        });
+      }
+    }
+    return out;
+  }
+  async fetchGameDetail(gameExternalId) {
+    const data = await fetchJson(`${BASE2}/summary?event=${gameExternalId}`);
+    const comp = data?.header?.competitions?.[0];
+    const rawState = comp?.status?.type?.state;
+    const state = rawState === "post" ? "final" : rawState === "in" ? "in" : rawState === "pre" ? "pre" : void 0;
+    const h = comp?.competitors?.find((c) => c.homeAway === "home");
+    const a = comp?.competitors?.find((c) => c.homeAway === "away");
+    const box = [];
+    for (const tb of data?.boxscore?.players || []) {
+      const teamAbbr = normAbbr(tb.team?.abbreviation);
+      const statsBlock = tb.statistics?.[0];
+      const keys = statsBlock?.keys || [];
+      for (const ath of statsBlock?.athletes || []) {
+        const p = ath.athlete;
+        if (!p?.id) continue;
+        const extId = String(p.id);
+        this.discoveredPlayers.set(extId, {
+          externalId: extId,
+          teamAbbr,
+          name: String(p.displayName || "").trim(),
+          shortName: p.shortName || void 0,
+          position: p.position?.abbreviation || void 0,
+          jersey: p.jersey ? String(p.jersey) : void 0,
+          headshotUrl: p.headshot?.href || void 0,
+          isActive: true
+        });
+        const vals = Object.fromEntries(keys.map((k, i) => [k, ath.stats?.[i]]));
+        const [fgm, fga] = parsePair2(vals["fieldGoalsMade-fieldGoalsAttempted"]);
+        const [fg3m, fg3a] = parsePair2(vals["threePointFieldGoalsMade-threePointFieldGoalsAttempted"]);
+        const [ftm, fta] = parsePair2(vals["freeThrowsMade-freeThrowsAttempted"]);
+        box.push({
+          gameExternalId,
+          playerExternalId: extId,
+          teamAbbr,
+          starter: !!ath.starter,
+          dnp: !!ath.didNotPlay,
+          dnpReason: ath.reason || void 0,
+          minutes: ath.didNotPlay ? 0 : toInt(vals.minutes),
+          pts: ath.didNotPlay ? 0 : toInt(vals.points),
+          reb: ath.didNotPlay ? 0 : toInt(vals.rebounds),
+          oreb: ath.didNotPlay ? 0 : toInt(vals.offensiveRebounds),
+          dreb: ath.didNotPlay ? 0 : toInt(vals.defensiveRebounds),
+          ast: ath.didNotPlay ? 0 : toInt(vals.assists),
+          stl: ath.didNotPlay ? 0 : toInt(vals.steals),
+          blk: ath.didNotPlay ? 0 : toInt(vals.blocks),
+          tov: ath.didNotPlay ? 0 : toInt(vals.turnovers),
+          pf: ath.didNotPlay ? 0 : toInt(vals.fouls),
+          fgm: ath.didNotPlay ? 0 : fgm,
+          fga: ath.didNotPlay ? 0 : fga,
+          fg3m: ath.didNotPlay ? 0 : fg3m,
+          fg3a: ath.didNotPlay ? 0 : fg3a,
+          ftm: ath.didNotPlay ? 0 : ftm,
+          fta: ath.didNotPlay ? 0 : fta,
+          plusMinus: ath.didNotPlay ? 0 : toInt(vals.plusMinus)
+        });
+      }
+    }
+    return {
+      game: comp ? {
+        state,
+        status: state === "final" ? "final" : state === "in" ? "live" : "scheduled",
+        statusDetail: comp.status?.type?.shortDetail || void 0,
+        period: Number(comp.status?.period) || 0,
+        clock: comp.status?.displayClock || void 0,
+        homeScore: state === "pre" ? 0 : toInt(h?.score),
+        awayScore: state === "pre" ? 0 : toInt(a?.score),
+        linescores: {
+          home: (h?.linescores || []).map((x) => toInt(x.displayValue)),
+          away: (a?.linescores || []).map((x) => toInt(x.displayValue))
+        }
+      } : void 0,
+      box
+    };
+  }
+};
+
 // sync/src/aggregator.ts
 async function recomputeSeasonStats(season, seasonType = 2) {
   await pool2.query(
@@ -1218,12 +1410,292 @@ async function recomputeSeasonStats(season, seasonType = 2) {
   );
 }
 
+// api/settlement.ts
+var LINEUP_SLOT_KEYS = ["C", "F1", "F2", "G1", "G2"];
+var DEFAULT_FANTASY_WEIGHTS = {
+  min: 0,
+  pts: 1,
+  reb: 1.2,
+  oreb: 0,
+  dreb: 0,
+  ast: 1.5,
+  stl: 3,
+  blk: 3,
+  tov: -1,
+  pf: 0,
+  fgm: 0,
+  fga: 0,
+  fg3m: 0,
+  fg3a: 0,
+  ftm: 0,
+  fta: 0,
+  plus_minus: 0
+};
+function normalizeFantasyRules(input) {
+  const weights = { ...DEFAULT_FANTASY_WEIGHTS };
+  if (input && Array.isArray(input.stats)) {
+    for (const s of input.stats) {
+      if (s?.key && typeof s.weight === "number" && Number.isFinite(s.weight) && s.key in weights) {
+        weights[s.key] = s.weight;
+      }
+    }
+  }
+  const doubleDouble = typeof input?.doubleDouble === "number" && Number.isFinite(input.doubleDouble) ? input.doubleDouble : 1.5;
+  const tripleDouble = typeof input?.tripleDouble === "number" && Number.isFinite(input.tripleDouble) ? input.tripleDouble : 3;
+  return { weights, doubleDouble, tripleDouble, raw: input && Array.isArray(input.stats) ? input : null };
+}
+function calcPlayerFantasy(box, ruleInput) {
+  const norm = normalizeFantasyRules(ruleInput);
+  if (!box || box.dnp === true) {
+    return {
+      total: 0,
+      bonusPoints: 0,
+      bonusKey: void 0,
+      breakdown: { pts: 0, reb: 0, ast: 0, def: 0, fg3m: 0, tov: 0 },
+      dnp: !!box?.dnp
+    };
+  }
+  const ptsOf = (k) => (Number(box[k]) || 0) * (norm.weights[k] || 0);
+  let sum = 0;
+  for (const k of Object.keys(norm.weights)) sum += ptsOf(k);
+  const pos10 = ["pts", "reb", "ast", "stl", "blk"].filter((k) => (Number(box[k]) || 0) >= 10).length;
+  const bonusKey = pos10 >= 3 ? "tripleDouble" : pos10 >= 2 ? "doubleDouble" : void 0;
+  const bonusPoints = bonusKey === "tripleDouble" ? norm.tripleDouble : bonusKey === "doubleDouble" ? norm.doubleDouble : 0;
+  const round1 = (n) => Math.round(n * 10) / 10;
+  return {
+    total: round1(sum + bonusPoints),
+    bonusPoints: round1(bonusPoints),
+    bonusKey,
+    breakdown: {
+      pts: round1(ptsOf("pts")),
+      reb: round1(ptsOf("reb")),
+      ast: round1(ptsOf("ast")),
+      def: round1(ptsOf("stl") + ptsOf("blk")),
+      fg3m: round1(ptsOf("fg3m")),
+      tov: round1(ptsOf("tov"))
+    },
+    dnp: false
+  };
+}
+function extractSlotIds(rawSlots) {
+  const out = {};
+  if (!rawSlots || typeof rawSlots !== "object") return out;
+  for (const k of LINEUP_SLOT_KEYS) {
+    const v = rawSlots[k];
+    const pid = typeof v === "object" && v !== null ? Number(v.player_id ?? v.id) : Number(v);
+    if (Number.isInteger(pid) && pid > 0) out[k] = pid;
+  }
+  return out;
+}
+function assignCompetitionRanks(sortedDesc) {
+  let prevScore = null;
+  let prevRank = 0;
+  return sortedDesc.map((item, idx) => {
+    const rank = prevScore !== null && item.score === prevScore ? prevRank : idx + 1;
+    prevScore = item.score;
+    prevRank = rank;
+    return { ...item, rank };
+  });
+}
+function classifyGameReadiness(row) {
+  if (!row.game_id) return "none";
+  const st = row.game_state || "pre";
+  if (st === "in") return "live";
+  if (st === "pre") return "pending";
+  if (st === "final") {
+    const cnt = Number(row.game_stats_count || 0);
+    if (cnt <= 0 || row.game_box_status === "missing") return "missing_stats";
+    return "final_ready";
+  }
+  return "pending";
+}
+function computeSettlementStatus(gameStates, date, todayEt) {
+  const relevant = gameStates.filter((s) => s !== "none");
+  if (relevant.length === 0) {
+    return date < todayEt ? "final" : "pending";
+  }
+  if (relevant.some((s) => s === "live")) return "live";
+  if (relevant.some((s) => s === "missing_stats")) return "missing_stats";
+  const hasFinal = relevant.some((s) => s === "final_ready");
+  const hasPending = relevant.some((s) => s === "pending");
+  if (hasFinal && hasPending) return "live";
+  if (hasPending) return "pending";
+  return "final";
+}
+async function settleLineups(queryFn, opts) {
+  const todayEt = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(/* @__PURE__ */ new Date());
+  const scopes = [];
+  if (opts.groupId !== void 0 && opts.groupId !== null) {
+    const [g] = await queryFn(`SELECT id, name, rules FROM public.groups WHERE id = $1`, [opts.groupId]);
+    if (g) scopes.push({ groupId: Number(g.id), groupName: g.name, rules: g.rules || {}, soloUserId: null });
+  } else if (opts.soloUserId) {
+    scopes.push({ groupId: null, groupName: null, rules: {}, soloUserId: opts.soloUserId });
+  } else {
+    const roomRows = await queryFn(
+      `SELECT DISTINCT g.id, g.name, g.rules
+       FROM public.lineups l
+       JOIN public.groups g ON g.id = l.group_id
+       WHERE l.game_date = $1::date AND l.locked = true AND l.group_id IS NOT NULL`,
+      [opts.date]
+    );
+    for (const g of roomRows) {
+      scopes.push({ groupId: Number(g.id), groupName: g.name, rules: g.rules || {}, soloUserId: null });
+    }
+    const soloRows = await queryFn(
+      `SELECT DISTINCT l.user_id
+       FROM public.lineups l
+       WHERE l.game_date = $1::date AND l.locked = true AND l.group_id IS NULL`,
+      [opts.date]
+    );
+    for (const u of soloRows) {
+      scopes.push({ groupId: null, groupName: null, rules: {}, soloUserId: String(u.user_id) });
+    }
+  }
+  let settledCount = 0;
+  for (const sc of scopes) {
+    const lineups = sc.groupId !== null ? await queryFn(
+      `SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked
+           FROM public.lineups l
+           WHERE l.game_date = $1::date AND l.group_id = $2 AND l.locked = true`,
+      [opts.date, sc.groupId]
+    ) : await queryFn(
+      `SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked
+           FROM public.lineups l
+           WHERE l.game_date = $1::date AND l.group_id IS NULL AND l.user_id = $2::uuid AND l.locked = true`,
+      [opts.date, sc.soloUserId]
+    );
+    if (!lineups.length) continue;
+    const allPids = /* @__PURE__ */ new Set();
+    const parsed = lineups.map((l) => {
+      const slotIds = extractSlotIds(l.slots);
+      Object.values(slotIds).forEach((pid) => pid && allPids.add(pid));
+      return { ...l, id: Number(l.id), slotIds };
+    });
+    const pidArr = Array.from(allPids);
+    const statRows = pidArr.length ? await queryFn(
+      `SELECT p.id AS player_id, p.name, p.name_zh, p.position, t.abbr AS team_abbr,
+             g.id AS game_id, g.state AS game_state, g.meta->>'box_status' AS game_box_status,
+             (SELECT count(*)::int FROM public.player_game_stats x WHERE x.game_id = g.id) AS game_stats_count,
+             s.dnp, s.minutes, s.pts, s.reb, s.oreb, s.dreb, s.ast, s.stl, s.blk, s.tov, s.pf,
+             s.fgm, s.fga, s.fg3m, s.fg3a, s.ftm, s.fta, s.plus_minus
+           FROM public.players p
+           LEFT JOIN public.teams t ON t.id = p.team_id
+           LEFT JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
+           LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
+           WHERE p.id = ANY($1::bigint[])`,
+      [pidArr, opts.date]
+    ) : [];
+    const rowByPid = /* @__PURE__ */ new Map();
+    const gameReadinessByGameId = /* @__PURE__ */ new Map();
+    for (const r of statRows) {
+      const pid = Number(r.player_id);
+      rowByPid.set(pid, r);
+      if (r.game_id) {
+        gameReadinessByGameId.set(Number(r.game_id), classifyGameReadiness(r));
+      }
+    }
+    const scopeStatus = computeSettlementStatus(Array.from(gameReadinessByGameId.values()), opts.date, todayEt);
+    const scored = parsed.map((l) => {
+      let total = 0;
+      const snapshot = {};
+      for (const k of LINEUP_SLOT_KEYS) {
+        const pid = l.slotIds[k];
+        if (!pid) continue;
+        const r = rowByPid.get(pid);
+        const box = r && (r.pts !== null || r.minutes !== null || r.dnp === true) ? {
+          dnp: !!r.dnp,
+          min: Number(r.minutes) || 0,
+          pts: Number(r.pts) || 0,
+          reb: Number(r.reb) || 0,
+          oreb: Number(r.oreb) || 0,
+          dreb: Number(r.dreb) || 0,
+          ast: Number(r.ast) || 0,
+          stl: Number(r.stl) || 0,
+          blk: Number(r.blk) || 0,
+          tov: Number(r.tov) || 0,
+          pf: Number(r.pf) || 0,
+          fgm: Number(r.fgm) || 0,
+          fga: Number(r.fga) || 0,
+          fg3m: Number(r.fg3m) || 0,
+          fg3a: Number(r.fg3a) || 0,
+          ftm: Number(r.ftm) || 0,
+          fta: Number(r.fta) || 0,
+          plus_minus: Number(r.plus_minus) || 0
+        } : { dnp: false, min: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 };
+        const calc = calcPlayerFantasy(box, sc.rules);
+        total += calc.total;
+        snapshot[k] = {
+          player_id: pid,
+          name: r?.name || "",
+          name_zh: r?.name_zh || null,
+          team_abbr: r?.team_abbr || null,
+          pts: box.pts,
+          reb: box.reb,
+          ast: box.ast,
+          dnp: !!box.dnp,
+          score: calc.total
+        };
+      }
+      return { ...l, score: Math.round(total * 10) / 10, snapshot };
+    }).sort((a, b) => b.score - a.score);
+    const ranked = assignCompetitionRanks(scored);
+    const isFinal = scopeStatus === "final";
+    for (const item of ranked) {
+      await queryFn(
+        `INSERT INTO public.lineup_results
+           (lineup_id, user_id, game_date, group_id, group_name, status, score, rank, total_entries, slots_snapshot, settled_at)
+         VALUES ($1, $2::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10::jsonb, CASE WHEN $6 = 'final' THEN now() ELSE NULL END)
+         ON CONFLICT (lineup_id) DO UPDATE SET
+           group_name = EXCLUDED.group_name,
+           status = EXCLUDED.status,
+           score = EXCLUDED.score,
+           rank = EXCLUDED.rank,
+           total_entries = EXCLUDED.total_entries,
+           slots_snapshot = EXCLUDED.slots_snapshot,
+           settled_at = CASE
+             WHEN EXCLUDED.status = 'final' THEN COALESCE(public.lineup_results.settled_at, now())
+             ELSE NULL
+           END`,
+        [
+          item.id,
+          item.user_id,
+          opts.date,
+          sc.groupId,
+          sc.groupName,
+          scopeStatus,
+          item.score,
+          isFinal ? item.rank : null,
+          ranked.length,
+          JSON.stringify(item.snapshot)
+        ]
+      );
+      if (isFinal) settledCount++;
+    }
+  }
+  return { scopes: scopes.length, settled: settledCount };
+}
+
 // sync/src/sync.ts
 function makeProvider(name) {
   if (name === "hupu") return new HupuProvider();
+  if (name === "espn") return new EspnProvider();
   if (name === "balldontlie") return new BallDontLieProvider();
   if (name === "nba-cdn") return new NbaCdnProvider();
   return new SeedProvider();
+}
+async function withRetry(fn, maxAttempts = 3, baseDelayMs = 600) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * attempt));
+      }
+    }
+  }
+  throw lastErr;
 }
 var idCache = /* @__PURE__ */ new Map();
 var nextIdCache = /* @__PURE__ */ new Map();
@@ -1346,6 +1818,7 @@ async function run(argv = process.argv.slice(2)) {
     if (!forceDetail) {
       const finRows = await query(
         `SELECT g.id FROM public.games g WHERE g.game_date >= $1::date AND g.game_date <= $2::date AND g.state = 'final'
+         AND COALESCE(g.meta->>'box_status', '') <> 'missing'
          AND EXISTS (SELECT 1 FROM public.player_game_stats s WHERE s.game_id = g.id)`,
         [fromDate, toDate]
       );
@@ -1360,21 +1833,41 @@ async function run(argv = process.argv.slice(2)) {
       chunks.push([cFrom, cEnd.toISOString().slice(0, 10)]);
       cur = new Date(cEnd.getTime() + 864e5);
     }
+    const gameErrors = [];
+    const touchedDates = /* @__PURE__ */ new Set();
     for (const [cFrom, cTo] of chunks) {
-      const pGames = await provider.fetchGames(cFrom, cTo);
+      let pGames = [];
+      try {
+        pGames = await withRetry(() => provider.fetchGames(cFrom, cTo), 2, 800);
+      } catch (e) {
+        const msg = `chunk ${cFrom}..${cTo}: ${String(e?.message || e)}`;
+        console.warn(`[sync] ${msg}`);
+        gameErrors.push(msg);
+        continue;
+      }
       for (const g of pGames) {
         const home = findTeamByAbbr(g.homeAbbr);
         const away = findTeamByAbbr(g.awayAbbr);
         if (!home || !away) continue;
         const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
+        touchedDates.add(g.gameDate);
         if (g.state === "final" && existingFinal.has(gameId)) {
           continue;
         }
         let detail = { box: [] };
+        let detailFailed = false;
         if (g.state !== "pre") {
-          detail = await provider.fetchGameDetail(g.externalId);
+          try {
+            detail = await withRetry(() => provider.fetchGameDetail(g.externalId), 2, 700);
+          } catch (e) {
+            detailFailed = true;
+            const msg = `game ${g.externalId} (${g.awayAbbr}@${g.homeAbbr}): ${String(e?.message || e)}`;
+            console.warn(`[sync] per-game fetch failed, continuing batch -> ${msg}`);
+            gameErrors.push(msg);
+          }
         }
         const merged = { ...g, ...detail.game || {} };
+        const boxStatus = merged.state === "pre" ? "scheduled" : merged.state === "in" ? detailFailed ? "live_partial" : "live" : detailFailed || detail.box.length === 0 ? "missing" : "final_ready";
         await upsert("games", ["id"], {
           id: gameId,
           season: merged.season,
@@ -1398,7 +1891,7 @@ async function run(argv = process.argv.slice(2)) {
           team_stats: merged.teamStats ?? [],
           plays: withPlays ? merged.plays ?? [] : [],
           win_probability: merged.winProbability ?? [],
-          meta: merged.meta ?? {}
+          meta: { ...merged.meta ?? {}, box_status: boxStatus }
         });
         items++;
         if (detail.box.length > 0) {
@@ -1531,8 +2024,17 @@ async function run(argv = process.argv.slice(2)) {
     if (!argv.includes("--no-agg")) {
       await recomputeSeasonStats(season, 2);
     }
-    await pool2.query(`UPDATE public.sync_runs SET status='ok', items_synced=$2, finished_at=now() WHERE id=$1`, [runId, items]);
-    console.log(`[sync] provider=${provider.name} ok, items=${items}`);
+    for (const d of touchedDates) {
+      try {
+        await settleLineups(query, { date: d });
+      } catch (e) {
+        console.warn(`[sync] settleLineups(${d}) skipped:`, e?.message || e);
+      }
+    }
+    const partialErr = gameErrors.length > 0 ? `partial (${gameErrors.length} err): ${gameErrors.slice(0, 3).join("; ")}` : null;
+    const finalStatus = gameErrors.length > 0 && items === 0 ? "error" : "ok";
+    await pool2.query(`UPDATE public.sync_runs SET status=$2, items_synced=$3, error=$4, finished_at=now() WHERE id=$1`, [runId, finalStatus, items, partialErr]);
+    console.log(`[sync] provider=${provider.name} status=${finalStatus}, items=${items}, errors=${gameErrors.length}`);
     return { runId, items, scope };
   } catch (err2) {
     await pool2.query(`UPDATE public.sync_runs SET status='error', error=$2, finished_at=now() WHERE id=$1`, [runId, String(err2?.message || err2)]);
@@ -1957,6 +2459,7 @@ async function games(r) {
   const rows = await q(`
     SELECT g.id, g.game_date AS date, g.start_time, g.state, g.status, g.status_zh, g.status_detail,
       g.period, g.clock, g.season, g.season_type, g.leaders, g.meta,
+      (SELECT count(*)::int FROM public.player_game_stats s WHERE s.game_id = g.id) AS stats_count,
       json_build_object('id',h.id,'abbr',h.abbr,'name',h.name,'name_zh',h.name_zh,'short_name',h.short_name,'short_name_zh',h.short_name_zh,'logo_url',h.logo_url,'color',h.color,'score',g.home_score,'record',g.home_record,'linescores',g.linescores->'home','winner',g.state='final' AND g.home_score>g.away_score) AS home,
       json_build_object('id',a.id,'abbr',a.abbr,'name',a.name,'name_zh',a.name_zh,'short_name',a.short_name,'short_name_zh',a.short_name_zh,'logo_url',a.logo_url,'color',a.color,'score',g.away_score,'record',g.away_record,'linescores',g.linescores->'away','winner',g.state='final' AND g.away_score>g.home_score) AS away
     FROM games g
@@ -1967,6 +2470,7 @@ async function games(r) {
   `, params);
   const list = rows.map((g) => ({
     ...g,
+    box_status: classifyGameReadiness({ game_id: g.id, game_state: g.state, game_box_status: g.meta?.box_status, game_stats_count: g.stats_count }),
     venue: g.meta?.venue ?? null,
     odds: g.meta?.odds?.[0] ?? null
   }));
@@ -2076,7 +2580,6 @@ var SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "liuyang19900520@gmail
 var SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || "https://mskiqxypbmgcgxhziqjh.supabase.co";
 var SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY";
 var DEFAULT_SALARY_CAP = 185e6;
-var LINEUP_SLOT_KEYS = ["C", "F1", "F2", "G1", "G2"];
 function parseBody(req) {
   if (!req.body) return {};
   try {
@@ -2106,10 +2609,11 @@ async function getAuthUser(req) {
   const meta2 = u.user_metadata || {};
   const nickname = String(meta2.full_name || meta2.name || (email ? email.split("@")[0] : "NBA \u7403\u8FF7")).slice(0, 60);
   const avatarUrl = meta2.avatar_url || meta2.picture || null;
-  await q(
+  const [savedUser] = await q(
     `INSERT INTO public.users (id, nickname, avatar_url) VALUES ($1::uuid, $2, $3)
      ON CONFLICT (id) DO UPDATE SET nickname = COALESCE(NULLIF(public.users.nickname, 'NBA Fan'), EXCLUDED.nickname),
-       avatar_url = COALESCE(EXCLUDED.avatar_url, public.users.avatar_url)`,
+       avatar_url = COALESCE(EXCLUDED.avatar_url, public.users.avatar_url)
+     RETURNING id, nickname, avatar_url, friend_code`,
     [u.id, nickname, avatarUrl]
   );
   if (email) {
@@ -2120,7 +2624,13 @@ async function getAuthUser(req) {
       [u.id, email, JSON.stringify({ auth_provider: u.app_metadata?.provider || "google" })]
     );
   }
-  return { id: u.id, email, nickname, avatar_url: avatarUrl };
+  return {
+    id: u.id,
+    email,
+    nickname: savedUser?.nickname || nickname,
+    avatar_url: savedUser?.avatar_url ?? avatarUrl,
+    friend_code: savedUser?.friend_code ?? null
+  };
 }
 async function requireUser(req) {
   const token = bearerToken(req);
@@ -2136,71 +2646,6 @@ async function requireSuperAdmin(req) {
     return err(403, "forbidden", `\u4EC5\u8D85\u7EA7\u7BA1\u7406\u5458 (${SUPER_ADMIN_EMAIL}) \u53EF\u8BBF\u95EE`);
   }
   return u;
-}
-var DEFAULT_FANTASY_WEIGHTS = {
-  min: 0,
-  pts: 1,
-  reb: 1.2,
-  oreb: 0,
-  dreb: 0,
-  ast: 1.5,
-  stl: 3,
-  blk: 3,
-  tov: -1,
-  pf: 0,
-  fgm: 0,
-  fga: 0,
-  fg3m: 0,
-  fg3a: 0,
-  ftm: 0,
-  fta: 0,
-  plus_minus: 0
-};
-function normalizeFantasyRules(input) {
-  const weights = { ...DEFAULT_FANTASY_WEIGHTS };
-  if (input && Array.isArray(input.stats)) {
-    for (const s of input.stats) {
-      if (s?.key && typeof s.weight === "number" && Number.isFinite(s.weight) && s.key in weights) {
-        weights[s.key] = s.weight;
-      }
-    }
-  }
-  const doubleDouble = typeof input?.doubleDouble === "number" && Number.isFinite(input.doubleDouble) ? input.doubleDouble : 1.5;
-  const tripleDouble = typeof input?.tripleDouble === "number" && Number.isFinite(input.tripleDouble) ? input.tripleDouble : 3;
-  return { weights, doubleDouble, tripleDouble, raw: input && Array.isArray(input.stats) ? input : null };
-}
-function calcPlayerFantasy(box, ruleInput) {
-  const norm = normalizeFantasyRules(ruleInput);
-  if (!box || box.dnp === true) {
-    return {
-      total: 0,
-      bonusPoints: 0,
-      bonusKey: void 0,
-      breakdown: { pts: 0, reb: 0, ast: 0, def: 0, fg3m: 0, tov: 0 },
-      dnp: !!box?.dnp
-    };
-  }
-  const ptsOf = (k) => (Number(box[k]) || 0) * (norm.weights[k] || 0);
-  let sum = 0;
-  for (const k of Object.keys(norm.weights)) sum += ptsOf(k);
-  const pos10 = ["pts", "reb", "ast", "stl", "blk"].filter((k) => (Number(box[k]) || 0) >= 10).length;
-  const bonusKey = pos10 >= 3 ? "tripleDouble" : pos10 >= 2 ? "doubleDouble" : void 0;
-  const bonusPoints = bonusKey === "tripleDouble" ? norm.tripleDouble : bonusKey === "doubleDouble" ? norm.doubleDouble : 0;
-  const round1 = (n) => Math.round(n * 10) / 10;
-  return {
-    total: round1(sum + bonusPoints),
-    bonusPoints: round1(bonusPoints),
-    bonusKey,
-    breakdown: {
-      pts: round1(ptsOf("pts")),
-      reb: round1(ptsOf("reb")),
-      ast: round1(ptsOf("ast")),
-      def: round1(ptsOf("stl") + ptsOf("blk")),
-      fg3m: round1(ptsOf("fg3m")),
-      tov: round1(ptsOf("tov"))
-    },
-    dnp: false
-  };
 }
 async function adminSyncStatus(req) {
   const auth = await requireSuperAdmin(req);
@@ -2365,15 +2810,176 @@ async function updateGroupRules(req, id) {
   );
   return json(200, { group: { ...updated, role: "owner" } }, "no-store");
 }
-function extractSlotIds(rawSlots) {
-  const out = {};
-  if (!rawSlots || typeof rawSlots !== "object") return out;
-  for (const k of LINEUP_SLOT_KEYS) {
-    const v = rawSlots[k];
-    const pid = typeof v === "object" && v !== null ? Number(v.player_id ?? v.id) : Number(v);
-    if (Number.isInteger(pid) && pid > 0) out[k] = pid;
+async function inviteFriendToGroup(req, id) {
+  if (!isId(id)) return err(400, "bad_id", "invalid group id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const [g] = await q(`SELECT id, name, invite_code, owner_id, salary_cap, rules FROM public.groups WHERE id = $1`, [id]);
+  if (!g) return err(404, "not_found", "\u623F\u95F4\u4E0D\u5B58\u5728");
+  if (g.owner_id !== user.id) return err(403, "forbidden", "\u4EC5\u623F\u4E3B\u53EF\u76F4\u63A5\u9080\u8BF7\u597D\u53CB\u8FDB\u623F");
+  const body = parseBody(req);
+  const friendUserId = String(body.friend_user_id || "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(friendUserId)) return err(400, "bad_friend_id", "\u65E0\u6548\u7684\u597D\u53CB ID");
+  const [rel] = await q(
+    `SELECT id FROM public.friendships
+     WHERE status = 'accepted'
+       AND ((requester_id = $1::uuid AND addressee_id = $2::uuid)
+         OR (requester_id = $2::uuid AND addressee_id = $1::uuid))`,
+    [user.id, friendUserId]
+  );
+  if (!rel) return err(403, "not_friends", "\u53CC\u65B9\u5C1A\u672A\u6210\u4E3A\u597D\u53CB\uFF0C\u8BF7\u5148\u901A\u8FC7\u597D\u53CB\u7801\u6DFB\u52A0\u5E76\u63A5\u53D7\u597D\u53CB");
+  await q(
+    `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'member') ON CONFLICT DO NOTHING`,
+    [g.id, friendUserId]
+  );
+  const [{ cnt }] = await q(`SELECT count(*)::int AS cnt FROM public.group_members WHERE group_id = $1`, [g.id]);
+  return json(200, { ok: true, group: { ...g, role: "owner", member_count: cnt } }, "no-store");
+}
+async function getFriends(req) {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const rows = await q(`
+    SELECT f.id, f.requester_id, f.addressee_id, f.status, f.created_at, f.updated_at,
+      ru.nickname AS req_nickname, ru.avatar_url AS req_avatar, ru.friend_code AS req_code,
+      au.nickname AS addr_nickname, au.avatar_url AS addr_avatar, au.friend_code AS addr_code
+    FROM public.friendships f
+    JOIN public.users ru ON ru.id = f.requester_id
+    JOIN public.users au ON au.id = f.addressee_id
+    WHERE f.requester_id = $1::uuid OR f.addressee_id = $1::uuid
+    ORDER BY f.updated_at DESC
+  `, [user.id]);
+  const friends = [];
+  const incoming_requests = [];
+  const outgoing_requests = [];
+  for (const r of rows) {
+    const isReq = r.requester_id === user.id;
+    const other = isReq ? { user_id: r.addressee_id, nickname: r.addr_nickname, avatar_url: r.addr_avatar, friend_code: r.addr_code } : { user_id: r.requester_id, nickname: r.req_nickname, avatar_url: r.req_avatar, friend_code: r.req_code };
+    if (r.status === "accepted") {
+      friends.push({ friendship_id: Number(r.id), ...other, since: r.updated_at });
+    } else if (r.status === "pending") {
+      if (isReq) outgoing_requests.push({ friendship_id: Number(r.id), ...other, created_at: r.created_at });
+      else incoming_requests.push({ friendship_id: Number(r.id), ...other, created_at: r.created_at });
+    }
   }
-  return out;
+  return json(200, {
+    my_friend_code: user.friend_code,
+    friends,
+    incoming_requests,
+    outgoing_requests
+  }, "no-store");
+}
+async function requestFriend(req) {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const code = String(body.friend_code || "").trim().replace(/^#/, "").toUpperCase();
+  if (!code) return err(400, "bad_code", "\u8BF7\u8F93\u5165\u597D\u53CB\u7801");
+  const [target] = await q(`SELECT id, nickname, avatar_url, friend_code FROM public.users WHERE upper(friend_code) = $1`, [code]);
+  if (!target) return err(404, "not_found", `\u672A\u627E\u5230\u597D\u53CB\u7801\u4E3A ${code} \u7684\u7528\u6237`);
+  if (target.id === user.id) return err(400, "self_request", "\u4E0D\u80FD\u6DFB\u52A0\u81EA\u5DF1\u4E3A\u597D\u53CB");
+  const [existing] = await q(
+    `SELECT id, requester_id, addressee_id, status FROM public.friendships
+     WHERE (requester_id = $1::uuid AND addressee_id = $2::uuid)
+        OR (requester_id = $2::uuid AND addressee_id = $1::uuid)`,
+    [user.id, target.id]
+  );
+  if (existing) {
+    if (existing.status === "accepted") return err(409, "already_friends", "\u4F60\u4EEC\u5DF2\u7ECF\u662F\u597D\u53CB\u4E86");
+    if (existing.status === "pending") {
+      if (existing.addressee_id === user.id) {
+        const [acc] = await q(`UPDATE public.friendships SET status = 'accepted' WHERE id = $1 RETURNING id, status`, [existing.id]);
+        return json(200, { ok: true, friendship: acc, auto_accepted: true, target }, "no-store");
+      }
+      return err(409, "already_pending", "\u5DF2\u53D1\u9001\u8FC7\u597D\u53CB\u8BF7\u6C42\uFF0C\u7B49\u5F85\u5BF9\u65B9\u786E\u8BA4");
+    }
+    const [reopened] = await q(
+      `UPDATE public.friendships SET requester_id = $2::uuid, addressee_id = $3::uuid, status = 'pending' WHERE id = $1 RETURNING id, status`,
+      [existing.id, user.id, target.id]
+    );
+    return json(200, { ok: true, friendship: reopened, target }, "no-store");
+  }
+  const [created] = await q(
+    `INSERT INTO public.friendships (requester_id, addressee_id, status) VALUES ($1::uuid, $2::uuid, 'pending') RETURNING id, status`,
+    [user.id, target.id]
+  );
+  return json(200, { ok: true, friendship: created, target }, "no-store");
+}
+async function respondFriend(req, id) {
+  if (!isId(id)) return err(400, "bad_id", "invalid friendship id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const action = body.action === "accept" ? "accepted" : body.action === "decline" ? "declined" : "";
+  if (!action) return err(400, "bad_action", "action \u5FC5\u987B\u4E3A accept \u6216 decline");
+  const [f] = await q(`SELECT id, requester_id, addressee_id, status FROM public.friendships WHERE id = $1`, [id]);
+  if (!f) return err(404, "not_found", "\u597D\u53CB\u8BF7\u6C42\u4E0D\u5B58\u5728");
+  if (f.addressee_id !== user.id) return err(403, "forbidden", "\u4EC5\u88AB\u8BF7\u6C42\u4EBA\u53EF\u5904\u7406\u8BE5\u597D\u53CB\u8BF7\u6C42");
+  if (f.status !== "pending") return err(400, "not_pending", "\u8BE5\u597D\u53CB\u8BF7\u6C42\u5DF2\u5904\u7406");
+  const [updated] = await q(`UPDATE public.friendships SET status = $2 WHERE id = $1 RETURNING id, requester_id, addressee_id, status, updated_at`, [id, action]);
+  return json(200, { ok: true, friendship: updated }, "no-store");
+}
+async function getHistory(req) {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const unsettled = await q(
+    `SELECT DISTINCT l.game_date::text AS game_date, l.group_id
+     FROM public.lineups l
+     LEFT JOIN public.lineup_results r ON r.lineup_id = l.id
+     WHERE l.user_id = $1::uuid AND l.locked = true AND (r.id IS NULL OR r.status <> 'final')
+     ORDER BY l.game_date::text DESC
+     LIMIT 20`,
+    [user.id]
+  );
+  for (const row of unsettled) {
+    await settleLineups(q, {
+      date: row.game_date,
+      groupId: row.group_id != null ? Number(row.group_id) : null,
+      soloUserId: row.group_id == null ? user.id : null
+    });
+  }
+  const rows = await q(`
+    SELECT r.id, r.lineup_id, r.game_date::text AS date, r.group_id,
+      COALESCE(g.name, r.group_name) AS group_name,
+      r.status, r.score, r.rank, r.total_entries, r.slots_snapshot, r.settled_at, r.updated_at,
+      l.total_salary, l.locked
+    FROM public.lineup_results r
+    JOIN public.lineups l ON l.id = r.lineup_id
+    LEFT JOIN public.groups g ON g.id = r.group_id
+    WHERE r.user_id = $1::uuid
+    ORDER BY r.game_date DESC, r.id DESC
+    LIMIT 60
+  `, [user.id]);
+  const records = rows.map((r) => ({
+    id: Number(r.id),
+    lineup_id: Number(r.lineup_id),
+    date: r.date,
+    mode: r.group_id ? "room" : "solo",
+    group_id: r.group_id ? Number(r.group_id) : null,
+    group_name: r.group_id ? r.group_name || "\u597D\u53CB\u623F\u95F4" : "\u4E2A\u4EBA\u5355\u6392",
+    status: r.status,
+    is_final: r.status === "final",
+    score: Number(r.score) || 0,
+    rank: r.status === "final" && r.rank != null ? Number(r.rank) : null,
+    total_entries: Number(r.total_entries) || 1,
+    total_salary: Number(r.total_salary) || 0,
+    locked: !!r.locked,
+    settled_at: r.settled_at ?? null,
+    slots: r.slots_snapshot || {}
+  }));
+  const settled = records.filter((x) => x.is_final);
+  const avgScore = settled.length ? Math.round(settled.reduce((s, x) => s + x.score, 0) / settled.length * 10) / 10 : 0;
+  const bestScore = settled.length ? Math.max(...settled.map((x) => x.score)) : 0;
+  const wins = settled.filter((x) => x.mode === "room" && x.rank === 1).length;
+  return json(200, {
+    summary: {
+      total_games: records.length,
+      settled_games: settled.length,
+      avg_score: avgScore,
+      best_score: bestScore,
+      wins
+    },
+    records
+  }, "no-store");
 }
 async function getLineup(req) {
   const user = await requireUser(req);
@@ -2464,17 +3070,20 @@ async function getMatchups(req) {
   const user = await getAuthUser(req);
   let group = null;
   if (groupId) {
+    if (!user) return err(401, "unauthorized", "\u8BF7\u5148\u767B\u5F55\u540E\u67E5\u770B\u623F\u95F4\u6392\u540D");
     const [g] = await q(`SELECT id, name, invite_code, owner_id, salary_cap, rules FROM public.groups WHERE id = $1`, [groupId]);
     if (!g) return err(404, "not_found", "\u623F\u95F4\u4E0D\u5B58\u5728");
+    const [mem] = await q(`SELECT role FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`, [groupId, user.id]);
+    if (!mem) return err(403, "not_member", "\u4EC5\u623F\u95F4\u6210\u5458\u53EF\u67E5\u770B\u8BE5\u623F\u95F4\u6392\u540D");
     group = g;
   }
   const lineupRows = groupId ? await q(`
-        SELECT l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
+        SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
         FROM public.lineups l
         JOIN public.users u ON u.id = l.user_id
         WHERE l.game_date = $1::date AND l.group_id = $2
       `, [date, groupId]) : user ? await q(`
-          SELECT l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
+          SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
           FROM public.lineups l
           JOIN public.users u ON u.id = l.user_id
           WHERE l.game_date = $1::date AND l.user_id = $2::uuid AND l.group_id IS NULL
@@ -2510,6 +3119,8 @@ async function getMatchups(req) {
   const realStatsRows = pidArray.length ? await q(`
         SELECT p.id AS player_id,
           g.id AS game_id, g.state AS game_state, g.status_zh, g.status_detail, g.period, g.clock, g.start_time,
+          g.meta->>'box_status' AS game_box_status,
+          (SELECT count(*)::int FROM public.player_game_stats x WHERE x.game_id = g.id) AS game_stats_count,
           s.dnp, s.dnp_reason, s.minutes, s.pts, s.reb, s.oreb, s.dreb, s.ast, s.stl, s.blk, s.tov, s.pf,
           s.fgm, s.fga, s.fg3m, s.fg3a, s.ftm, s.fta, s.plus_minus
         FROM public.players p
@@ -2518,13 +3129,17 @@ async function getMatchups(req) {
         WHERE p.id = ANY($1::bigint[])
       `, [pidArray, date]) : [];
   const boxByPlayer = /* @__PURE__ */ new Map();
+  const readinessByPlayer = /* @__PURE__ */ new Map();
   for (const r of realStatsRows) {
     const state = r.game_state || "none";
-    const statusText = state === "final" ? "\u5DF2\u7ED3\u675F" : state === "in" ? `\u8FDB\u884C\u4E2D ${r.period ? `Q${r.period}` : ""} ${r.clock || ""}`.trim() : state === "pre" ? "\u672A\u5F00\u8D5B" : "\u4ECA\u65E5\u65E0\u8D5B\u7A0B";
+    const readiness = classifyGameReadiness(r);
+    readinessByPlayer.set(Number(r.player_id), { gameId: r.game_id ? Number(r.game_id) : null, readiness });
+    const statusText = readiness === "missing_stats" ? "\u5DF2\u5B8C\u8D5B \xB7 \u5F85\u8865\u6280\u672F\u7EDF\u8BA1" : state === "final" ? "\u5DF2\u7ED3\u675F" : state === "in" ? `\u8FDB\u884C\u4E2D ${r.period ? `Q${r.period}` : ""} ${r.clock || ""}`.trim() : state === "pre" ? "\u672A\u5F00\u8D5B" : "\u4ECA\u65E5\u65E0\u8D5B\u7A0B";
     const hasStats = r.pts !== null || r.minutes !== null || r.dnp === true;
     boxByPlayer.set(Number(r.player_id), {
       game_id: r.game_id ? Number(r.game_id) : null,
       game_state: state,
+      box_readiness: readiness,
       status: state === "in" ? "live" : state === "final" ? "final" : "pre",
       statusText,
       dnp: !!r.dnp,
@@ -2550,10 +3165,23 @@ async function getMatchups(req) {
       has_stats: hasStats
     });
   }
+  const lockedEntries = parsedEntries.filter((e) => e.locked);
+  const scopeBasis = lockedEntries.length > 0 ? lockedEntries : parsedEntries;
+  const referencedGameReadiness = /* @__PURE__ */ new Map();
+  for (const e of scopeBasis) {
+    for (const pid of Object.values(e.slotIds)) {
+      if (!pid) continue;
+      const info = readinessByPlayer.get(Number(pid));
+      if (info?.gameId) referencedGameReadiness.set(info.gameId, info.readiness);
+    }
+  }
+  const settlement_status = scopeBasis.length > 0 ? computeSettlementStatus(Array.from(referencedGameReadiness.values()), date, etToday()) : "pending";
+  const is_final = settlement_status === "final";
   const rules = group?.rules || {};
-  const entries = parsedEntries.map((e) => {
+  const rawEntries = parsedEntries.map((e) => {
     let totalScore = 0;
     let liveCount = 0;
+    let missingStatsCount = 0;
     const agg = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 };
     const slotItems = {};
     for (const k of LINEUP_SLOT_KEYS) {
@@ -2562,6 +3190,7 @@ async function getMatchups(req) {
       const player = pMap.get(pid);
       const box = boxByPlayer.get(pid) || {
         game_state: "none",
+        box_readiness: "none",
         status: "pre",
         statusText: "\u4ECA\u65E5\u65E0\u8D5B\u7A0B",
         dnp: false,
@@ -2577,6 +3206,7 @@ async function getMatchups(req) {
         has_stats: false
       };
       if (box.game_state === "in") liveCount++;
+      if (box.box_readiness === "missing_stats") missingStatsCount++;
       const score = calcPlayerFantasy(box, rules);
       totalScore += score.total;
       agg.pts += box.pts;
@@ -2596,11 +3226,24 @@ async function getMatchups(req) {
       locked: e.locked,
       salary: computedSalary,
       live_count: liveCount,
+      missing_stats_count: missingStatsCount,
       score: Math.round(totalScore * 10) / 10,
       agg,
       slot_items: slotItems
     };
   }).sort((a, b) => b.score - a.score);
+  const ranked = assignCompetitionRanks(rawEntries).map(({ rank, ...rest }) => ({
+    ...rest,
+    provisional_rank: rank,
+    rank: is_final ? rank : null
+  }));
+  if (user && lockedEntries.length > 0) {
+    try {
+      await settleLineups(q, { date, groupId, soloUserId: groupId ? null : user.id });
+    } catch (e) {
+      console.warn("[matchups] settleLineups skipped:", e?.message || e);
+    }
+  }
   const members = groupId ? (await q(`
         SELECT gm.user_id, gm.role, u.nickname, u.avatar_url
         FROM public.group_members gm
@@ -2612,15 +3255,17 @@ async function getMatchups(req) {
     nickname: m.nickname,
     avatar_url: m.avatar_url,
     role: m.role,
-    has_lineup: entries.some((e) => e.user_id === m.user_id)
+    has_lineup: ranked.some((e) => e.user_id === m.user_id)
   })) : [];
   return json(200, {
     date,
     group,
     salary_cap: group ? Number(group.salary_cap) : DEFAULT_SALARY_CAP,
     rules: group?.rules || null,
+    settlement_status,
+    is_final,
     members,
-    entries
+    entries: ranked
   }, "no-store");
 }
 async function route(req) {
@@ -2633,10 +3278,17 @@ async function route(req) {
     if (p === "/api/v1/admin/sync-status") return await adminSyncStatus(req);
     if (p === "/api/v1/admin/sync" && req.method === "POST") return await adminSync(req);
     if (p === "/api/v1/me") return await getMe(req);
+    if (p === "/api/v1/friends" && req.method === "GET") return await getFriends(req);
+    if (p === "/api/v1/friends/request" && req.method === "POST") return await requestFriend(req);
+    let m = /^\/api\/v1\/friends\/([^/]+)\/respond$/.exec(p);
+    if (m && req.method === "POST") return await respondFriend(req, m[1]);
+    if (p === "/api/v1/history" && req.method === "GET") return await getHistory(req);
     if (p === "/api/v1/groups" && req.method === "POST") return await createGroup(req);
     if (p === "/api/v1/groups/join" && req.method === "POST") return await joinGroup(req);
-    let m = /^\/api\/v1\/groups\/([^/]+)\/rules$/.exec(p);
+    m = /^\/api\/v1\/groups\/([^/]+)\/rules$/.exec(p);
     if (m && req.method === "PUT") return await updateGroupRules(req, m[1]);
+    m = /^\/api\/v1\/groups\/([^/]+)\/invite-friend$/.exec(p);
+    if (m && req.method === "POST") return await inviteFriendToGroup(req, m[1]);
     if (p === "/api/v1/lineups" && req.method === "GET") return await getLineup(req);
     if (p === "/api/v1/lineups" && req.method === "PUT") return await saveLineup(req);
     if (p === "/api/v1/matchups") return await getMatchups(req);

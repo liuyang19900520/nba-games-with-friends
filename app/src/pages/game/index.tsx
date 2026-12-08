@@ -23,10 +23,21 @@ export default function Game() {
   const lang = useLang()
   const [tab, setTab] = useState('box')
   const [fantasyRules, setFantasyRules] = useState(readFantasyRules)
+  const [polled, setPolled] = useState<any>(null)
   useDidShow(() => setFantasyRules(readFantasyRules()))
   const q = useFetch(() => api.game(id), [id])
-  const d = q.data || {}
+  useEffect(() => { setPolled(null) }, [id])
+  const d = polled || q.data || {}
   const g = d.game
+  const hasBoxPlayers = (d.box || []).some((b: any) => (b.players || []).length > 0)
+  const shouldPoll = !!g && (g.state === 'in' || (g.state === 'final' && !hasBoxPlayers) || (g.state === 'pre' && g.start_time && Date.parse(g.start_time) <= Date.now()))
+  useEffect(() => {
+    if (!shouldPoll || !id) return
+    const timer = setInterval(async () => {
+      try { setPolled(await api.game(id, true)) } catch (_) {}
+    }, 60_000)
+    return () => clearInterval(timer)
+  }, [shouldPoll, id])
   useEffect(() => { if (g) Taro.setNavigationBarTitle({ title: `${teamName(g.away)} vs ${teamName(g.home)}` }) }, [g, lang])
   return (
     <View className='page'>

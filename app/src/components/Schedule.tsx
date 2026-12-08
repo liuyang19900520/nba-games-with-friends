@@ -1,5 +1,5 @@
 import { View, Text, Picker } from '@tarojs/components'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { t } from '../lib/i18n'
 import { useFetch } from '../lib/hooks'
@@ -19,9 +19,35 @@ type ScheduleProps = { initialDate?: string }
 export default function Schedule({ initialDate }: ScheduleProps) {
   const [mode, setMode] = useState<'upcoming' | 'results' | 'day'>(initialDate ? 'day' : 'upcoming')
   const [day, setDay] = useState<string>(initialDate || TODAY)
+  const [polledData, setPolledData] = useState<any>(null)
   const q = useFetch(() => (mode === 'upcoming' ? api.gamesRange(TODAY, addDays(TODAY, UPCOMING_DAYS - 1))
     : mode === 'results' ? api.gamesRange(addDays(TODAY, -RECENT_DAYS), addDays(TODAY, -1)) : api.games(day)), [mode, day])
-  let games: any[] = q.data?.games || []
+
+  useEffect(() => { setPolledData(null) }, [mode, day])
+
+  const activeData = polledData || q.data
+  const rawGames: any[] = activeData?.games || []
+  const shouldAutoPoll = mode !== 'results' && rawGames.some((g) => {
+    const st = status(g)[0]
+    if (st === 'live' || g.box_status === 'missing_stats') return true
+    if (st === 'pre' && g.start_time && Date.parse(g.start_time) <= Date.now()) return true
+    return false
+  })
+
+  useEffect(() => {
+    if (!shouldAutoPoll) return
+    const timer = setInterval(async () => {
+      try {
+        const next = mode === 'upcoming'
+          ? await api.gamesRange(TODAY, addDays(TODAY, UPCOMING_DAYS - 1), true)
+          : await api.games(day, true)
+        setPolledData(next)
+      } catch (_) { /* ignore transient poll failure */ }
+    }, 60_000)
+    return () => clearInterval(timer)
+  }, [shouldAutoPoll, mode, day])
+
+  let games: any[] = rawGames
   if (mode === 'upcoming') games = games.filter((g) => status(g)[0] !== 'final')
   if (mode === 'results') games = games.filter((g) => status(g)[0] !== 'pre').reverse()
   const live = mode === 'upcoming' ? games.filter((g) => status(g)[0] === 'live') : []
