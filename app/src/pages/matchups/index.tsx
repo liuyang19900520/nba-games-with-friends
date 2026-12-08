@@ -419,7 +419,7 @@ export default function Matchups() {
                       <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {room.name}</Text>
                       <Text className='dim small' style={{ display: 'block' }}>
                         {room.code
-                          ? (zh() ? `房间口令 #${room.code} · 今日已出阵 ${entries.length} 人` : `Room #${room.code} · ${entries.length} lineups`)
+                          ? (zh() ? `房间口令 #${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `Room #${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)
                           : (zh() ? '当前为个人单排，可创建或加入老友局' : 'Solo mode — create or join a room')}
                       </Text>
                     </View>

@@ -9,6 +9,10 @@ module.exports = defineConfig({
   framework: 'react',
   compiler: 'webpack5',
   cache: { enable: false },
+  defineConstants: {
+    'process.env.TARO_APP_SUPABASE_URL': JSON.stringify(process.env.TARO_APP_SUPABASE_URL || ''),
+    'process.env.TARO_APP_SUPABASE_ANON_KEY': JSON.stringify(process.env.TARO_APP_SUPABASE_ANON_KEY || ''),
+  },
   plugins: [],
   // H5 only: serve mock fixtures + own images (/mock, /img). Not copied into the mini program (2MB limit).
   copy: { patterns: process.env.TARO_ENV === 'h5' ? [{ from: 'static/', to: 'dist/h5/' }] : [], options: {} },
