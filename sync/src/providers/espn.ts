@@ -159,7 +159,7 @@ export class EspnProvider implements DataProvider {
           teamAbbr,
           starter: !!ath.starter,
           dnp: !!ath.didNotPlay,
-          dnpReason: ath.reason || undefined,
+          dnpReason: ath.didNotPlay ? (ath.reason || undefined) : undefined,
           minutes: ath.didNotPlay ? 0 : toInt(vals.minutes),
           pts: ath.didNotPlay ? 0 : toInt(vals.points),
           reb: ath.didNotPlay ? 0 : toInt(vals.rebounds),

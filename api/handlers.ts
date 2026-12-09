@@ -1035,8 +1035,9 @@ async function saveLineup(req: Req): Promise<Res> {
   if (locked && pidList.length < 5) return err(400, "incomplete_lineup", `请先选满 5 名球员 (${pidList.length}/5)`);
 
   const pRows = pidList.length
-    ? await q(`SELECT id, salary, team_id FROM public.players WHERE id = ANY($1::bigint[])`, [pidList])
+    ? await q(`SELECT id, salary, team_id, position, pos_group, name, name_zh FROM public.players WHERE id = ANY($1::bigint[])`, [pidList])
     : [];
+  if (pRows.length !== pidList.length) return err(400, "invalid_player", "阵容包含不存在的球员");
   const pById = new Map<number, any>(pRows.map((p) => [Number(p.id), p]));
   const totalSalary = pidList.reduce((sum, pid) => sum + (Number(pById.get(pid)?.salary) || 0), 0);
 
@@ -1044,10 +1045,24 @@ async function saveLineup(req: Req): Promise<Res> {
     return err(400, "over_cap", `阵容总薪资超出上限 ($${(salaryCap / 1e6).toFixed(1)}M)`);
   }
 
-  // Check if any modified slot involves a player whose game on `date` already started
+  // Enforce slot position eligibility (C -> C, F1/F2 -> F, G1/G2 -> G) when player has position metadata
+  const slotBase: Record<SlotKey, "C" | "F" | "G"> = { C: "C", F1: "F", F2: "F", G1: "G", G2: "G" };
+  for (const k of LINEUP_SLOT_KEYS) {
+    const pid = slotIds[k];
+    if (!pid) continue;
+    const pl = pById.get(pid);
+    const posStr = String(pl?.position || "").toUpperCase();
+    const grpStr = String(pl?.pos_group || "").toUpperCase();
+    const base = slotBase[k];
+    if ((posStr || grpStr) && !posStr.includes(base) && grpStr !== base) {
+      return err(400, "wrong_position", `${pl?.name_zh || pl?.name || pid} (${pl?.position || grpStr}) 不能放入 ${k} 槽位`);
+    }
+  }
+
+  // Check existing lineup for idempotent repeat lock and objective server-time tip-off enforcement
   const [existing] = groupId
-    ? await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
-    : await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
+    ? await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
+    : await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
 
   const oldIds = extractSlotIds(existing?.slots);
   const changedPids = new Set<number>();
@@ -1057,17 +1072,42 @@ async function saveLineup(req: Req): Promise<Res> {
       if (slotIds[k]) changedPids.add(slotIds[k]!);
     }
   }
-  if (changedPids.size > 0) {
+
+  // Idempotent repeat lock of identical already-locked lineup
+  if (existing?.locked === true && locked === true && changedPids.size === 0) {
+    return json(200, {
+      ok: true,
+      idempotent: true,
+      lineup: {
+        id: existing.id,
+        game_date: existing.game_date,
+        group_id: existing.group_id,
+        total_salary: Number(existing.total_salary) || totalSalary,
+        locked: true,
+      },
+    }, "no-store");
+  }
+
+  const pidsToCheckTipOff = new Set<number>(changedPids);
+  if (locked && !existing?.locked) {
+    for (const pid of pidList) pidsToCheckTipOff.add(pid);
+  }
+  if (existing?.locked && !locked) {
+    for (const pid of Object.values(oldIds)) if (pid) pidsToCheckTipOff.add(pid);
+  }
+
+  if (pidsToCheckTipOff.size > 0) {
     const started = await q(`
-      SELECT p.id, p.name_zh, p.name, g.state
+      SELECT p.id, p.name_zh, p.name, g.state, g.start_time
       FROM public.players p
       JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
-      WHERE p.id = ANY($1::bigint[]) AND g.state <> 'pre'
+      WHERE p.id = ANY($1::bigint[])
+        AND (g.state <> 'pre' OR (g.start_time IS NOT NULL AND g.start_time <= now()))
       LIMIT 1
-    `, [Array.from(changedPids), date]);
+    `, [Array.from(pidsToCheckTipOff), date]);
     if (started.length > 0) {
       const sp = started[0];
-      return err(400, "game_started", `${sp.name_zh || sp.name} 的比赛已开始或结束，无法替换该槽位`);
+      return err(400, "game_started", `${sp.name_zh || sp.name} 的比赛已开始或结束，无法修改或锁定该阵容`);
     }
   }
 

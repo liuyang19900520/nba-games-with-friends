@@ -1209,7 +1209,7 @@ var EspnProvider = class {
           teamAbbr,
           starter: !!ath.starter,
           dnp: !!ath.didNotPlay,
-          dnpReason: ath.reason || void 0,
+          dnpReason: ath.didNotPlay ? ath.reason || void 0 : void 0,
           minutes: ath.didNotPlay ? 0 : toInt(vals.minutes),
           pts: ath.didNotPlay ? 0 : toInt(vals.points),
           reb: ath.didNotPlay ? 0 : toInt(vals.rebounds),
@@ -3023,13 +3023,26 @@ async function saveLineup(req) {
   const pidList = Object.values(slotIds);
   if (new Set(pidList).size !== pidList.length) return err(400, "duplicate_player", "\u540C\u4E00\u540D\u7403\u5458\u4E0D\u80FD\u91CD\u590D\u4E0A\u9635");
   if (locked && pidList.length < 5) return err(400, "incomplete_lineup", `\u8BF7\u5148\u9009\u6EE1 5 \u540D\u7403\u5458 (${pidList.length}/5)`);
-  const pRows = pidList.length ? await q(`SELECT id, salary, team_id FROM public.players WHERE id = ANY($1::bigint[])`, [pidList]) : [];
+  const pRows = pidList.length ? await q(`SELECT id, salary, team_id, position, pos_group, name, name_zh FROM public.players WHERE id = ANY($1::bigint[])`, [pidList]) : [];
+  if (pRows.length !== pidList.length) return err(400, "invalid_player", "\u9635\u5BB9\u5305\u542B\u4E0D\u5B58\u5728\u7684\u7403\u5458");
   const pById = new Map(pRows.map((p) => [Number(p.id), p]));
   const totalSalary = pidList.reduce((sum, pid) => sum + (Number(pById.get(pid)?.salary) || 0), 0);
   if (locked && totalSalary > salaryCap) {
     return err(400, "over_cap", `\u9635\u5BB9\u603B\u85AA\u8D44\u8D85\u51FA\u4E0A\u9650 ($${(salaryCap / 1e6).toFixed(1)}M)`);
   }
-  const [existing] = groupId ? await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId]) : await q(`SELECT slots FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
+  const slotBase = { C: "C", F1: "F", F2: "F", G1: "G", G2: "G" };
+  for (const k of LINEUP_SLOT_KEYS) {
+    const pid = slotIds[k];
+    if (!pid) continue;
+    const pl = pById.get(pid);
+    const posStr = String(pl?.position || "").toUpperCase();
+    const grpStr = String(pl?.pos_group || "").toUpperCase();
+    const base = slotBase[k];
+    if ((posStr || grpStr) && !posStr.includes(base) && grpStr !== base) {
+      return err(400, "wrong_position", `${pl?.name_zh || pl?.name || pid} (${pl?.position || grpStr}) \u4E0D\u80FD\u653E\u5165 ${k} \u69FD\u4F4D`);
+    }
+  }
+  const [existing] = groupId ? await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId]) : await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
   const oldIds = extractSlotIds(existing?.slots);
   const changedPids = /* @__PURE__ */ new Set();
   for (const k of LINEUP_SLOT_KEYS) {
@@ -3038,17 +3051,38 @@ async function saveLineup(req) {
       if (slotIds[k]) changedPids.add(slotIds[k]);
     }
   }
-  if (changedPids.size > 0) {
+  if (existing?.locked === true && locked === true && changedPids.size === 0) {
+    return json(200, {
+      ok: true,
+      idempotent: true,
+      lineup: {
+        id: existing.id,
+        game_date: existing.game_date,
+        group_id: existing.group_id,
+        total_salary: Number(existing.total_salary) || totalSalary,
+        locked: true
+      }
+    }, "no-store");
+  }
+  const pidsToCheckTipOff = new Set(changedPids);
+  if (locked && !existing?.locked) {
+    for (const pid of pidList) pidsToCheckTipOff.add(pid);
+  }
+  if (existing?.locked && !locked) {
+    for (const pid of Object.values(oldIds)) if (pid) pidsToCheckTipOff.add(pid);
+  }
+  if (pidsToCheckTipOff.size > 0) {
     const started = await q(`
-      SELECT p.id, p.name_zh, p.name, g.state
+      SELECT p.id, p.name_zh, p.name, g.state, g.start_time
       FROM public.players p
       JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
-      WHERE p.id = ANY($1::bigint[]) AND g.state <> 'pre'
+      WHERE p.id = ANY($1::bigint[])
+        AND (g.state <> 'pre' OR (g.start_time IS NOT NULL AND g.start_time <= now()))
       LIMIT 1
-    `, [Array.from(changedPids), date]);
+    `, [Array.from(pidsToCheckTipOff), date]);
     if (started.length > 0) {
       const sp = started[0];
-      return err(400, "game_started", `${sp.name_zh || sp.name} \u7684\u6BD4\u8D5B\u5DF2\u5F00\u59CB\u6216\u7ED3\u675F\uFF0C\u65E0\u6CD5\u66FF\u6362\u8BE5\u69FD\u4F4D`);
+      return err(400, "game_started", `${sp.name_zh || sp.name} \u7684\u6BD4\u8D5B\u5DF2\u5F00\u59CB\u6216\u7ED3\u675F\uFF0C\u65E0\u6CD5\u4FEE\u6539\u6216\u9501\u5B9A\u8BE5\u9635\u5BB9`);
     }
   }
   const storedSlots = {};

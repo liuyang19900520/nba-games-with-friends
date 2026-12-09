@@ -190,7 +190,8 @@ async function seedSyntheticNbaData(client) {
   for (let ti = 0; ti < seedTeams.length; ti++) {
     const teamId = seedTeams[ti];
     for (let j = 0; j < 10; j++) {
-      const [pos, posZh, grp] = posSpec[j % 5];
+      const [basePos, posZh, grp] = posSpec[j % 5];
+      const pos = j === 5 ? 'F-C' : basePos;
       const sal = salaryTiers[j] + (ti === 0 && j < 5 ? 6_000_000 : 0);
       const ptsAvg = Number((28 - j * 2.1 + (ti % 3)).toFixed(1));
       const rebAvg = Number((grp === 'C' ? 11.2 : grp === 'F' ? 7.4 : 4.2).toFixed(1));
@@ -213,7 +214,7 @@ async function seedSyntheticNbaData(client) {
   // Past final game (90001): Team 1 (1001..1010) vs Team 2 (1011..1020)
   await client.query(
     `INSERT INTO public.games (id, season, season_type, game_date, start_time, home_team_id, away_team_id, state, status, status_zh, period, home_score, away_score)
-     VALUES (90001, 2027, 2, $1::date, ($1::date + interval '24 hours'), 1, 2, 'final', 'final', '已结束', 4, 118, 110)`,
+     VALUES (90001, 2027, 2, $1::date, (now() - interval '24 hours'), 1, 2, 'final', 'final', '已结束', 4, 118, 110)`,
     [pastDate],
   );
   // Seed box scores for pastDate game 90001 (players 1001..1005 & 1011..1015)
@@ -240,15 +241,15 @@ async function seedSyntheticNbaData(client) {
   await client.query(
     `INSERT INTO public.games (id, season, season_type, game_date, start_time, home_team_id, away_team_id, state, status, status_zh, period, home_score, away_score)
      VALUES
-       (90101, 2027, 2, $1::date, ($1::date + interval '24 hours'), 1, 2, 'pre', 'scheduled', '未开始', 0, 0, 0),
-       (90102, 2027, 2, $1::date, ($1::date + interval '26 hours'), 3, 4, 'pre', 'scheduled', '未开始', 0, 0, 0)`,
+       (90101, 2027, 2, $1::date, (now() + interval '4 hours'), 1, 2, 'pre', 'scheduled', '未开始', 0, 0, 0),
+       (90102, 2027, 2, $1::date, (now() + interval '6 hours'), 3, 4, 'pre', 'scheduled', '未开始', 0, 0, 0)`,
     [contestDate],
   );
 
   // Tomorrow ET: 1 PRE game
   await client.query(
     `INSERT INTO public.games (id, season, season_type, game_date, start_time, home_team_id, away_team_id, state, status, status_zh, period, home_score, away_score)
-     VALUES (90201, 2027, 2, $1::date, ($1::date + interval '24 hours'), 10, 14, 'pre', 'scheduled', '未开始', 0, 0, 0)`,
+     VALUES (90201, 2027, 2, $1::date, (now() + interval '24 hours'), 10, 14, 'pre', 'scheduled', '未开始', 0, 0, 0)`,
     [futureDate],
   );
 

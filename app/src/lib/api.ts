@@ -56,6 +56,7 @@ async function transport(path: string, fresh = false): Promise<any> {
 export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: any): Promise<T> {
   const session = loadAuthSession()
   const header: Record<string, string> = { 'content-type': 'application/json' }
+  if (method === 'GET') header['cache-control'] = 'no-cache'
   if (session?.access_token) header.Authorization = `Bearer ${session.access_token}`
   const r = await Taro.request({
     url: BASE + path,

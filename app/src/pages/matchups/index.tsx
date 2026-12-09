@@ -118,7 +118,11 @@ export default function Matchups() {
       const slotsQs = !activeRoomId ? buildSlotsQs(saved.slots || {}) : ''
       const data = await api.matchups(gameDate, activeRoomId || null, slotsQs)
       setMatchupData(data)
-      if (!silent) await loadFriendsAndHistory()
+      if (!silent) {
+        await loadFriendsAndHistory()
+      } else if (auth?.access_token) {
+        api.history().then((hi) => setHistoryData(hi)).catch(() => {})
+      }
     } catch (e: any) {
       if (!silent) setErr(e?.message || '加载失败')
     } finally {
@@ -133,7 +137,8 @@ export default function Matchups() {
   const settlementStatus: 'pending' | 'live' | 'missing_stats' | 'final' = matchupData?.settlement_status || 'pending'
   const isFinal = !!matchupData?.is_final
   const hasLiveGames = (matchupData?.entries || []).some((e: any) => (e.live_count || 0) > 0) || settlementStatus === 'live'
-  const shouldAutoPoll = hasLiveGames || settlementStatus === 'missing_stats'
+  const hasPendingLocked = settlementStatus === 'pending' && (matchupData?.entries || []).some((e: any) => e.locked) && gameDate === TODAY
+  const shouldAutoPoll = !isFinal && (hasLiveGames || settlementStatus === 'missing_stats' || hasPendingLocked)
   useEffect(() => {
     if (!shouldAutoPoll) return
     const timer = setInterval(() => { loadAll(undefined, true) }, 60000)
