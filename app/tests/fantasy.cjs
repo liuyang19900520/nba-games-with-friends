@@ -71,7 +71,16 @@ test('missing fields count as zero and DNP has no score or breakdown', () => {
 })
 
 test('sample box line computes a player score accurately', () => {
-  const player = { name: 'Jayson Tatum', pts: 40, reb: 5, ast: 8, stl: 1, blk: 0, tov: 0 }
+  const player = {
+    name: 'Jayson Tatum',
+    pts: 40,
+    reb: 5,
+    ast: 8,
+    stl: 1,
+    blk: 0,
+    tov: 0,
+    dnp: false,
+  }
   const out = calcFantasyScore(player)
   assert.equal(player.pts, 40)
   assert.equal(out.score, 40 + 5 * 1.2 + 8 * 1.5 + 1 * 3)

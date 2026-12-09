@@ -1,0 +1,139 @@
+{
+  "created_at": {
+    "jst": "2026-12-08 14:17:47 JST",
+    "utc": "2026-12-08T05:17:47.816Z"
+  },
+  "environment": "ISOLATED_CLOUD_VM_STAGING (NOT production, synthetic users only)",
+  "contest_date_et": "2026-12-08",
+  "target_games": [
+    {
+      "internal_id": 1,
+      "espn_id": "401937079",
+      "matchup": "BOS @ ATL",
+      "game_date_et": "2026-12-08",
+      "start_time_utc": "2026-12-09T00:00Z"
+    },
+    {
+      "internal_id": 2,
+      "espn_id": "401937080",
+      "matchup": "SAS @ MEM",
+      "game_date_et": "2026-12-08",
+      "start_time_utc": "2026-12-09T02:30Z"
+    }
+  ],
+  "room": {
+    "id": 1,
+    "name": "12/09 JST 双场实测房 (BOS@ATL + SAS@MEM)",
+    "invite_code": "0d244da9",
+    "salary_cap": 185000000
+  },
+  "friends": {
+    "friendA": {
+      "nickname": "TestFriendA",
+      "friend_code": "096A9863",
+      "locked_at": {
+        "jst": "2026-12-08 14:17:47 JST",
+        "utc": "2026-12-08T05:17:47.659Z"
+      },
+      "total_salary": 171104567,
+      "lineup": {
+        "C": {
+          "id": 1070,
+          "espn_id": "4432810",
+          "name": "Isaiah Stewart",
+          "team": "MEM",
+          "position": "C",
+          "salary": 15000000
+        },
+        "F1": {
+          "id": 1032,
+          "espn_id": "4065648",
+          "name": "Jayson Tatum",
+          "team": "BOS",
+          "position": "F",
+          "salary": 58456566
+        },
+        "F2": {
+          "id": 1045,
+          "espn_id": "4395723",
+          "name": "Keldon Johnson",
+          "team": "SAS",
+          "position": "F",
+          "salary": 17500000
+        },
+        "G1": {
+          "id": 1034,
+          "espn_id": "3078576",
+          "name": "Derrick White",
+          "team": "BOS",
+          "position": "G",
+          "salary": 30348001
+        },
+        "G2": {
+          "id": 1041,
+          "espn_id": "4066259",
+          "name": "De'Aaron Fox",
+          "team": "SAS",
+          "position": "G",
+          "salary": 49800000
+        }
+      }
+    },
+    "friendB": {
+      "nickname": "TestFriendB",
+      "friend_code": "0BC6D724",
+      "locked_at": {
+        "jst": "2026-12-08 14:17:47 JST",
+        "utc": "2026-12-08T05:17:47.714Z"
+      },
+      "total_salary": 133444625,
+      "lineup": {
+        "C": {
+          "id": 1047,
+          "espn_id": "3064560",
+          "name": "Luke Kornet",
+          "team": "SAS",
+          "position": "C",
+          "salary": 10450000
+        },
+        "F1": {
+          "id": 1023,
+          "espn_id": "4251",
+          "name": "Paul George",
+          "team": "BOS",
+          "position": "F",
+          "salary": 54126380
+        },
+        "F2": {
+          "id": 1052,
+          "espn_id": "5104157",
+          "name": "Victor Wembanyama",
+          "team": "SAS",
+          "position": "F",
+          "salary": 16868245
+        },
+        "G1": {
+          "id": 1003,
+          "espn_id": "4869342",
+          "name": "Dyson Daniels",
+          "team": "ATL",
+          "position": "G",
+          "salary": 25000000
+        },
+        "G2": {
+          "id": 1051,
+          "espn_id": "4395630",
+          "name": "Devin Vassell",
+          "team": "SAS",
+          "position": "G",
+          "salary": 27000000
+        }
+      }
+    }
+  },
+  "pre_game_verification": {
+    "settlement_status": "pending",
+    "entries_count": 2,
+    "members_count": 2
+  }
+}

@@ -210,6 +210,14 @@ export default function Profile() {
       {/* General Preferences */}
       <View className='pr-section card'>
         <Text className='pr-sec-t'>{zh ? '通用设置' : 'Preferences'}</Text>
+        <View className='pr-row' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index?tab=history' })}>
+          <Text className='pr-row-l'>{zh ? '个人历史战绩与得分记录' : 'My Game History & Scores'}</Text>
+          <Text className='blue small'>{zh ? '查看 ›' : 'View ›'}</Text>
+        </View>
+        <View className='pr-row' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index?tab=friends' })}>
+          <Text className='pr-row-l'>{zh ? '我的好友与好友码' : 'Friends & Friend Code'}</Text>
+          <Text className='blue small'>{zh ? '管理 ›' : 'Manage ›'}</Text>
+        </View>
         <View className='pr-row' onClick={() => setLang(zh ? 'en' : 'zh')}>
           <Text className='pr-row-l'>{zh ? '界面语言' : 'Language'}</Text>
           <View className='picker'>{t('lang')}</View>

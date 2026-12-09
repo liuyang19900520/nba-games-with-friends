@@ -5,13 +5,31 @@ import { SeedProvider } from "./providers/seed.ts";
 import { BallDontLieProvider } from "./providers/balldontlie.ts";
 import { NbaCdnProvider } from "./providers/nba-cdn.ts";
 import { HupuProvider } from "./providers/hupu.ts";
+import { EspnProvider } from "./providers/espn.ts";
 import { recomputeSeasonStats } from "./aggregator.ts";
+import { settleLineups } from "../../api/settlement.ts";
 
 function makeProvider(name: string): DataProvider {
   if (name === "hupu") return new HupuProvider();
+  if (name === "espn") return new EspnProvider();
   if (name === "balldontlie") return new BallDontLieProvider();
   if (name === "nba-cdn") return new NbaCdnProvider();
   return new SeedProvider();
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3, baseDelayMs = 600): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * attempt));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 const idCache = new Map<string, number>();
@@ -152,6 +170,7 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
     if (!forceDetail) {
       const finRows = await query<{ id: number }>(
         `SELECT g.id FROM public.games g WHERE g.game_date >= $1::date AND g.game_date <= $2::date AND g.state = 'final'
+         AND COALESCE(g.meta->>'box_status', '') <> 'missing'
          AND EXISTS (SELECT 1 FROM public.player_game_stats s WHERE s.game_id = g.id)`,
         [fromDate, toDate],
       );
@@ -168,23 +187,50 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
       cur = new Date(cEnd.getTime() + 86_400_000);
     }
 
+    const gameErrors: string[] = [];
+    const touchedDates = new Set<string>();
+
     for (const [cFrom, cTo] of chunks) {
-      const pGames = await provider.fetchGames(cFrom, cTo);
+      let pGames: Awaited<ReturnType<DataProvider["fetchGames"]>> = [];
+      try {
+        pGames = await withRetry(() => provider.fetchGames(cFrom, cTo), 2, 800);
+      } catch (e: any) {
+        const msg = `chunk ${cFrom}..${cTo}: ${String(e?.message || e)}`;
+        console.warn(`[sync] ${msg}`);
+        gameErrors.push(msg);
+        continue;
+      }
+
       for (const g of pGames) {
         const home = findTeamByAbbr(g.homeAbbr);
         const away = findTeamByAbbr(g.awayAbbr);
         if (!home || !away) continue;
         const gameId = await resolveOrCreateId("game", provider.name, g.externalId);
+        touchedDates.add(g.gameDate);
 
         if (g.state === "final" && existingFinal.has(gameId)) {
           continue;
         }
 
         let detail: Awaited<ReturnType<DataProvider["fetchGameDetail"]>> = { box: [] };
+        let detailFailed = false;
         if (g.state !== "pre") {
-          detail = await provider.fetchGameDetail(g.externalId);
+          try {
+            detail = await withRetry(() => provider.fetchGameDetail(g.externalId), 2, 700);
+          } catch (e: any) {
+            detailFailed = true;
+            const msg = `game ${g.externalId} (${g.awayAbbr}@${g.homeAbbr}): ${String(e?.message || e)}`;
+            console.warn(`[sync] per-game fetch failed, continuing batch -> ${msg}`);
+            gameErrors.push(msg);
+          }
         }
         const merged = { ...g, ...(detail.game || {}) };
+        const boxStatus = merged.state === "pre"
+          ? "scheduled"
+          : merged.state === "in"
+            ? (detailFailed ? "live_partial" : "live")
+            : (detailFailed || detail.box.length === 0 ? "missing" : "final_ready");
+
         await upsert("games", ["id"], {
           id: gameId,
           season: merged.season,
@@ -208,49 +254,49 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
           team_stats: merged.teamStats ?? [],
           plays: withPlays ? (merged.plays ?? []) : [],
           win_probability: merged.winProbability ?? [],
-          meta: merged.meta ?? {},
+          meta: { ...(merged.meta ?? {}), box_status: boxStatus },
         });
         items++;
 
         if (detail.box.length > 0) {
-        const discovered = await provider.fetchPlayers();
-        const byExt = new Map(discovered.map((p) => [p.externalId, p]));
-        for (const s of detail.box) {
-          const tm = findTeamByAbbr(s.teamAbbr);
-          const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
-          const dPl = byExt.get(s.playerExternalId);
-          if (dPl) {
-            await upsert("players", ["id"], {
-              id: pid,
-              name: dPl.name,
-              name_zh: dPl.nameZh ?? null,
-              short_name: dPl.shortName ?? null,
-              team_id: tm?.id ?? null,
-              position: dPl.position ?? null,
-              position_zh: dPl.position ? POSITION_ZH[dPl.position] ?? null : null,
-              pos_group: posGroup(dPl.position),
-              is_active: true,
-              bio: dPl.bio ?? {},
+          const discovered = await provider.fetchPlayers();
+          const byExt = new Map(discovered.map((p) => [p.externalId, p]));
+          for (const s of detail.box) {
+            const tm = findTeamByAbbr(s.teamAbbr);
+            const pid = await resolveOrCreateId("player", provider.name, s.playerExternalId);
+            const dPl = byExt.get(s.playerExternalId);
+            if (dPl) {
+              await upsert("players", ["id"], {
+                id: pid,
+                name: dPl.name,
+                name_zh: dPl.nameZh ?? null,
+                short_name: dPl.shortName ?? null,
+                team_id: tm?.id ?? null,
+                position: dPl.position ?? null,
+                position_zh: dPl.position ? POSITION_ZH[dPl.position] ?? null : null,
+                pos_group: posGroup(dPl.position),
+                is_active: true,
+                bio: dPl.bio ?? {},
+              });
+            }
+            if (!tm) continue;
+            await upsert("player_game_stats", ["game_id", "player_id"], {
+              game_id: gameId,
+              player_id: pid,
+              team_id: tm.id,
+              starter: s.starter,
+              dnp: s.dnp,
+              dnp_reason: s.dnpReason ?? null,
+              minutes: s.minutes,
+              pts: s.pts, reb: s.reb, oreb: s.oreb, dreb: s.dreb,
+              ast: s.ast, stl: s.stl, blk: s.blk, tov: s.tov, pf: s.pf,
+              fgm: s.fgm, fga: s.fga, fg3m: s.fg3m, fg3a: s.fg3a, ftm: s.ftm, fta: s.fta,
+              plus_minus: s.plusMinus,
             });
+            items++;
           }
-          if (!tm) continue;
-          await upsert("player_game_stats", ["game_id", "player_id"], {
-            game_id: gameId,
-            player_id: pid,
-            team_id: tm.id,
-            starter: s.starter,
-            dnp: s.dnp,
-            dnp_reason: s.dnpReason ?? null,
-            minutes: s.minutes,
-            pts: s.pts, reb: s.reb, oreb: s.oreb, dreb: s.dreb,
-            ast: s.ast, stl: s.stl, blk: s.blk, tov: s.tov, pf: s.pf,
-            fgm: s.fgm, fga: s.fga, fg3m: s.fg3m, fg3a: s.fg3a, ftm: s.ftm, fta: s.fta,
-            plus_minus: s.plusMinus,
-          });
-          items++;
         }
       }
-    }
     }
 
     // 3b. Enrich missing/hotlinked player headshots & bios (rate-limited batch)
@@ -336,13 +382,24 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
       await recomputeSeasonStats(season, 2);
     }
 
-    // 5. Prune old sync_runs (>30 days) on non-games-only runs to keep DB usage minimal
+    // 5. Idempotently settle locked lineups for touched dates (only settles when all picked games are final_ready)
+    for (const d of touchedDates) {
+      try {
+        await settleLineups(query, { date: d });
+      } catch (e: any) {
+        console.warn(`[sync] settleLineups(${d}) skipped:`, e?.message || e);
+      }
+    }
+
+    // 6. Prune old sync_runs (>30 days) on non-games-only runs to keep DB usage minimal
     if (!gamesOnly) {
       await pool.query(`DELETE FROM public.sync_runs WHERE started_at < now() - interval '30 days'`);
     }
 
-    await pool.query(`UPDATE public.sync_runs SET status='ok', items_synced=$2, finished_at=now() WHERE id=$1`, [runId, items]);
-    console.log(`[sync] provider=${provider.name} ok, items=${items}`);
+    const partialErr = gameErrors.length > 0 ? `partial (${gameErrors.length} err): ${gameErrors.slice(0, 3).join("; ")}` : null;
+    const finalStatus = gameErrors.length > 0 && items === 0 ? "error" : "ok";
+    await pool.query(`UPDATE public.sync_runs SET status=$2, items_synced=$3, error=$4, finished_at=now() WHERE id=$1`, [runId, finalStatus, items, partialErr]);
+    console.log(`[sync] provider=${provider.name} status=${finalStatus}, items=${items}, errors=${gameErrors.length}`);
     return { runId, items, scope };
   } catch (err: any) {
     await pool.query(`UPDATE public.sync_runs SET status='error', error=$2, finished_at=now() WHERE id=$1`, [runId, String(err?.message || err)]);

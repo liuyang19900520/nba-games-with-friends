@@ -1,10 +1,18 @@
 name: Sync NBA Data
 
+# IMPORTANT (GitHub Actions schedule activation):
+# `on.schedule` ONLY fires on the repository's default branch.
+# Currently the repo default branch is `dev` while this workflow lives on `v2`.
+# Activation requires explicit owner approval of ONE of:
+#   Option A (Recommended): Switch GitHub repo default branch from `dev` -> `v2` (Settings -> General -> Default branch).
+#   Option B: Merge a minimal schedule dispatcher workflow onto `dev` that triggers `sync.yml` on ref `v2`.
+#   Option C: Point an external 15-min cron (e.g. Cloudflare Worker / cron-job.org) at `/api/v1/cron/sync` with `CRON_SECRET`.
+
 on:
   schedule:
-    # Every 5 min during NBA game windows (UTC 18:00-07:59 covers weekend matinees + evening/late games)
-    - cron: '*/5 0-7,18-23 * * *'
-    # Daily schedule + standings + injuries + season averages refresh at 12:00 UTC (07:00 ET)
+    # Every 15 min during NBA game windows (UTC 18:00-07:59 covers weekend matinees + evening/late games)
+    - cron: '*/15 0-7,18-23 * * *'
+    # Daily schedule + standings + injuries + season averages refresh at 12:00 UTC (07:00 ET / 21:00 JST)
     - cron: '0 12 * * *'
   workflow_dispatch:
     inputs:
@@ -12,6 +20,10 @@ on:
         description: 'Sync mode: live | daily | backfill'
         required: false
         default: 'live'
+      provider:
+        description: 'Data provider: hupu | espn'
+        required: false
+        default: 'hupu'
       from_date:
         description: 'Backfill start date YYYY-MM-DD (used when mode=backfill)'
         required: false
@@ -46,12 +58,13 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
+          PROV="${{ github.event.inputs.provider || 'hupu' }}"
           if [ "${{ github.event.inputs.mode }}" = "backfill" ]; then
             FROM_D="${{ github.event.inputs.from_date || '2026-10-20' }}"
             TODAY=$(TZ=America/New_York date +%F)
-            npx tsx sync/src/sync.ts --provider=hupu --from="$FROM_D" --to="$TODAY" --enrich=0
+            npx tsx sync/src/sync.ts --provider="$PROV" --from="$FROM_D" --to="$TODAY" --enrich=0
           elif [ "${{ github.event.inputs.mode }}" = "daily" ] || [ "${{ github.event.schedule }}" = "0 12 * * *" ]; then
-            npx tsx sync/src/sync.ts --provider=hupu --days-back=1 --ahead=7
+            npx tsx sync/src/sync.ts --provider="$PROV" --days-back=1 --ahead=7
           else
-            npx tsx sync/src/sync.ts --provider=hupu --games-only --days-back=1 --ahead=1
+            npx tsx sync/src/sync.ts --provider="$PROV" --games-only --days-back=1 --ahead=2
           fi

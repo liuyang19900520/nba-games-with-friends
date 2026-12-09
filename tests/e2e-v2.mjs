@@ -222,9 +222,16 @@ async function main() {
     });
 
     await test('PUT /api/v1/lineups saves & locks valid 5-player lineup under cap', async () => {
-      const cheap = [...allPlayers].filter((p) => Number(p.salary) > 0).sort((a, b) => Number(a.salary) - Number(b.salary)).slice(0, 5);
-      assert(cheap.length === 5, 'Need 5 players');
-      const slots = { C: cheap[0].id, F1: cheap[1].id, F2: cheap[2].id, G1: cheap[3].id, G2: cheap[4].id };
+      const bySal = [...allPlayers].filter((p) => Number(p.salary) > 0).sort((a, b) => Number(a.salary) - Number(b.salary));
+      const fits = (p, base) => String(p.position || '').toUpperCase().includes(base) || String(p.pos_group || '').toUpperCase() === base;
+      const used = new Set();
+      const pick = (base) => {
+        const hit = bySal.find((p) => !used.has(p.id) && fits(p, base));
+        assert(hit, `Need player for ${base}`);
+        used.add(hit.id);
+        return hit.id;
+      };
+      const slots = { C: pick('C'), F1: pick('F'), F2: pick('F'), G1: pick('G'), G2: pick('G') };
       const { status, data } = await req('/api/v1/lineups', {
         method: 'PUT',
         token,

@@ -1,0 +1,146 @@
+{
+  "created_at": {
+    "jst": "2026-12-09 16:34:19 JST",
+    "utc": "2026-12-09T07:34:19.073Z"
+  },
+  "environment": "ISOLATED_CLOUD_VM_STAGING (NOT production, synthetic users only, sanitized)",
+  "contest_date_et": "2026-12-10",
+  "target_games": [
+    {
+      "internal_id": 1,
+      "espn_id": "401937107",
+      "matchup": "NYK @ CHA",
+      "role": "target_early_0900_jst",
+      "game_date_et": "2026-12-10",
+      "start_time_utc": "2026-12-11T00:00Z",
+      "start_time_jst": "2026-12-11 09:00:00 JST"
+    },
+    {
+      "internal_id": 9,
+      "espn_id": "401937113",
+      "matchup": "OKC @ PHX",
+      "role": "target_late_1100_jst",
+      "game_date_et": "2026-12-10",
+      "start_time_utc": "2026-12-11T02:00Z",
+      "start_time_jst": "2026-12-11 11:00:00 JST"
+    }
+  ],
+  "unselected_control_games_count": 11,
+  "room": {
+    "id": 1,
+    "name": "12/11 JST 双场错峰实测房 (NYK@CHA + OKC@PHX)",
+    "invite_code": "8d64d843",
+    "salary_cap": 185000000
+  },
+  "friends": {
+    "accepted_friends_count": 1,
+    "friendA": {
+      "nickname": "SynthFriendA",
+      "friend_code": "0B9BA247",
+      "locked_at": {
+        "jst": "2026-12-09 16:34:18 JST",
+        "utc": "2026-12-09T07:34:18.953Z"
+      },
+      "total_salary": 179694496,
+      "lineup": {
+        "C": {
+          "id": 2034,
+          "espn_id": "3136195",
+          "name": "Karl-Anthony Towns",
+          "team": "NYK",
+          "position": "C",
+          "salary": 57078728
+        },
+        "F1": {
+          "id": 2021,
+          "espn_id": "3934719",
+          "name": "OG Anunoby",
+          "team": "NYK",
+          "position": "F",
+          "salary": 42500000
+        },
+        "F2": {
+          "id": 2038,
+          "espn_id": "4066383",
+          "name": "Miles Bridges",
+          "team": "PHX",
+          "position": "F",
+          "salary": 22826087
+        },
+        "G1": {
+          "id": 2023,
+          "espn_id": "3934672",
+          "name": "Jalen Brunson",
+          "team": "NYK",
+          "position": "G",
+          "salary": 37739521
+        },
+        "G2": {
+          "id": 2054,
+          "espn_id": "2991350",
+          "name": "Alex Caruso",
+          "team": "OKC",
+          "position": "G",
+          "salary": 19550160
+        }
+      }
+    },
+    "friendB": {
+      "nickname": "SynthFriendB",
+      "friend_code": "4F8D8D64",
+      "locked_at": {
+        "jst": "2026-12-09 16:34:18 JST",
+        "utc": "2026-12-09T07:34:18.981Z"
+      },
+      "total_salary": 148934085,
+      "lineup": {
+        "C": {
+          "id": 2013,
+          "espn_id": "4396971",
+          "name": "Naz Reid",
+          "team": "CHA",
+          "position": "C",
+          "salary": 23275862
+        },
+        "F1": {
+          "id": 2011,
+          "espn_id": "4433287",
+          "name": "Brandon Miller",
+          "team": "CHA",
+          "position": "F",
+          "salary": 15104625
+        },
+        "F2": {
+          "id": 2039,
+          "espn_id": "3155526",
+          "name": "Dillon Brooks",
+          "team": "PHX",
+          "position": "F",
+          "salary": 19992727
+        },
+        "G1": {
+          "id": 2022,
+          "espn_id": "3147657",
+          "name": "Mikal Bridges",
+          "team": "NYK",
+          "position": "G",
+          "salary": 33482143
+        },
+        "G2": {
+          "id": 2036,
+          "espn_id": "3136193",
+          "name": "Devin Booker",
+          "team": "PHX",
+          "position": "G",
+          "salary": 57078728
+        }
+      }
+    }
+  },
+  "pre_game_verification": {
+    "settlement_status": "pending",
+    "is_final": false,
+    "entries_count": 2,
+    "members_count": 2
+  }
+}
