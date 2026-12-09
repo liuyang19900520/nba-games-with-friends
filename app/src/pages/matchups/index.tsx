@@ -238,6 +238,50 @@ export default function Matchups() {
     }
   }
 
+  const handleLeaveRoom = () => {
+    if (!room.id || !auth?.access_token) return
+    Taro.showModal({
+      title: zh() ? '退出房间' : 'Leave Room',
+      content: zh()
+        ? (room.role === 'owner' ? '你是房主，退出后将自动转让房主给最早加入的成员（若无其他成员则自动解散）。确认退出？' : `确认退出「${room.name}」？`)
+        : `Leave "${room.name}"?`,
+      success: async (res) => {
+        if (!res.confirm) return
+        try {
+          await api.leaveGroup(room.id!)
+          const solo: RoomState = { id: null, code: '', name: '个人单排', salary_cap: 185_000_000 }
+          setRoom(solo)
+          saveRoom(solo)
+          Taro.showToast({ title: zh() ? '已退出房间' : 'Left room', icon: 'success' })
+          await loadAll(null)
+        } catch (e: any) {
+          Taro.showToast({ title: e?.message || '操作失败', icon: 'none' })
+        }
+      },
+    })
+  }
+
+  const handleDisbandRoom = () => {
+    if (!room.id || room.role !== 'owner' || !auth?.access_token) return
+    Taro.showModal({
+      title: zh() ? '解散房间' : 'Disband Room',
+      content: zh() ? `确认解散「${room.name}」？解散后所有成员和该房间历史阵容将被清除。` : `Disband "${room.name}"? This cannot be undone.`,
+      success: async (res) => {
+        if (!res.confirm) return
+        try {
+          await api.deleteGroup(room.id!)
+          const solo: RoomState = { id: null, code: '', name: '个人单排', salary_cap: 185_000_000 }
+          setRoom(solo)
+          saveRoom(solo)
+          Taro.showToast({ title: zh() ? '已解散房间' : 'Room disbanded', icon: 'success' })
+          await loadAll(null)
+        } catch (e: any) {
+          Taro.showToast({ title: e?.message || '解散失败', icon: 'none' })
+        }
+      },
+    })
+  }
+
   return (
     <View className='page'>
       <View className='mu-h'>
@@ -424,7 +468,15 @@ export default function Matchups() {
                       </Text>
                     </View>
                     {room.code ? (
-                      <View className='btn sm primary' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
+                      <View className='row' style={{ gap: '6px' }}>
+                        <View className='btn sm primary' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
+                        {room.id ? (
+                          <View className='btn sm ghost' onClick={handleLeaveRoom}>{zh() ? '退出' : 'Leave'}</View>
+                        ) : null}
+                        {room.id && room.role === 'owner' ? (
+                          <View className='btn sm ghost' style={{ color: '#f87171' }} onClick={handleDisbandRoom}>{zh() ? '解散' : 'Disband'}</View>
+                        ) : null}
+                      </View>
                     ) : null}
                   </View>
 

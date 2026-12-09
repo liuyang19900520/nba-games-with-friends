@@ -591,7 +591,7 @@ async function requireSuperAdmin(req: Req): Promise<AuthUserRow | Res> {
   const u = await requireUser(req);
   if ("status" in u) return u;
   if (!u.email || u.email !== SUPER_ADMIN_EMAIL) {
-    return err(403, "forbidden", `仅超级管理员 (${SUPER_ADMIN_EMAIL}) 可访问`);
+    return err(403, "forbidden", "仅超级管理员可访问");
   }
   return u;
 }
@@ -829,6 +829,44 @@ async function updateGroupRules(req: Req, id: string): Promise<Res> {
     [id, nextName, nextCap, JSON.stringify(nextRules)],
   );
   return json(200, { group: { ...updated, role: "owner" } }, "no-store");
+}
+
+async function leaveGroup(req: Req, id: string): Promise<Res> {
+  if (!isId(id)) return err(400, "bad_id", "invalid group id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const [g] = await q(`SELECT id, owner_id FROM public.groups WHERE id = $1`, [id]);
+  if (!g) return err(404, "not_found", "房间不存在");
+
+  if (g.owner_id === user.id) {
+    const others = await q<{ user_id: string }>(
+      `SELECT user_id FROM public.group_members WHERE group_id = $1 AND user_id <> $2::uuid ORDER BY joined_at ASC LIMIT 1`,
+      [id, user.id],
+    );
+    if (others.length > 0) {
+      const nextOwnerId = others[0].user_id;
+      await q(`UPDATE public.groups SET owner_id = $2::uuid WHERE id = $1`, [id, nextOwnerId]);
+      await q(`UPDATE public.group_members SET role = 'owner' WHERE group_id = $1 AND user_id = $2::uuid`, [id, nextOwnerId]);
+      await q(`DELETE FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`, [id, user.id]);
+      return json(200, { ok: true, transferred_to: nextOwnerId, deleted: false }, "no-store");
+    }
+    await q(`DELETE FROM public.groups WHERE id = $1`, [id]);
+    return json(200, { ok: true, deleted: true }, "no-store");
+  }
+
+  await q(`DELETE FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`, [id, user.id]);
+  return json(200, { ok: true, deleted: false }, "no-store");
+}
+
+async function deleteGroup(req: Req, id: string): Promise<Res> {
+  if (!isId(id)) return err(400, "bad_id", "invalid group id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const [g] = await q(`SELECT id, owner_id FROM public.groups WHERE id = $1`, [id]);
+  if (!g) return err(404, "not_found", "房间不存在");
+  if (g.owner_id !== user.id) return err(403, "forbidden", "仅房主可以解散房间");
+  await q(`DELETE FROM public.groups WHERE id = $1`, [id]);
+  return json(200, { ok: true, deleted: true }, "no-store");
 }
 
 function extractSlotIds(rawSlots: any): Partial<Record<SlotKey, number>> {
@@ -1141,6 +1179,10 @@ export async function route(req: Req): Promise<Res> {
     if (p === "/api/v1/groups/join" && req.method === "POST") return await joinGroup(req);
     let m = /^\/api\/v1\/groups\/([^/]+)\/rules$/.exec(p);
     if (m && req.method === "PUT") return await updateGroupRules(req, m[1]);
+    m = /^\/api\/v1\/groups\/([^/]+)\/leave$/.exec(p);
+    if (m && req.method === "POST") return await leaveGroup(req, m[1]);
+    m = /^\/api\/v1\/groups\/([^/]+)$/.exec(p);
+    if (m && req.method === "DELETE") return await deleteGroup(req, m[1]);
     if (p === "/api/v1/lineups" && req.method === "GET") return await getLineup(req);
     if (p === "/api/v1/lineups" && req.method === "PUT") return await saveLineup(req);
     if (p === "/api/v1/matchups") return await getMatchups(req);

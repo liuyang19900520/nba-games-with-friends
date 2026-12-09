@@ -1,7 +1,7 @@
 import { View, Text } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useEffect, useState } from 'react'
-import { loadAuthSession, isSuperAdmin, SUPER_ADMIN_EMAIL, startGoogleOAuth } from '../../lib/supabaseAuth'
+import { loadAuthSession, isSuperAdmin, startGoogleOAuth } from '../../lib/supabaseAuth'
 import { go } from '../../lib/hooks'
 import { api } from '../../lib/api'
 import './index.less'
@@ -67,7 +67,7 @@ export default function AdminSync() {
             仅超级管理员可访问
           </Text>
           <Text className='dim small' style={{ display: 'block', marginTop: '6px' }}>
-            当前页面为数据同步监控后台，仅限 {SUPER_ADMIN_EMAIL} 登录后查看。
+            当前页面为数据同步监控后台，请使用超级管理员账号登录后查看。
           </Text>
           <View className='row' style={{ gap: '10px', marginTop: '14px', justifyContent: 'center' }}>
             {!session && (
@@ -83,6 +83,7 @@ export default function AdminSync() {
   const c = data?.counts || {}
   const upcoming: any[] = data?.upcoming_by_date || []
   const runs: any[] = data?.recent_runs || []
+  const failedRuns = runs.filter((r) => r.status === 'error')
 
   return (
     <View className='page adm-page'>
@@ -108,6 +109,17 @@ export default function AdminSync() {
 
       {err ? (
         <View className='card adm-err'><Text>{err}</Text></View>
+      ) : null}
+
+      {failedRuns.length > 0 ? (
+        <View className='card adm-err'>
+          <Text className='bold' style={{ display: 'block' }}>
+            ⚠ 最近有 {failedRuns.length} 次同步失败
+          </Text>
+          <Text className='small' style={{ display: 'block', marginTop: '2px' }}>
+            最新失败：{failedRuns[0].source} ({failedRuns[0].scope || '—'}) — {failedRuns[0].error || '未知错误'}
+          </Text>
+        </View>
       ) : null}
 
       <View className='adm-grid'>

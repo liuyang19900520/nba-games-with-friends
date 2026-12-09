@@ -180,6 +180,10 @@ status_zh: Out 缺阵, Day-To-Day 每日观察, Questionable 出战成疑, Doubt
 Fields may be ADDED any time; existing fields keep names/types. Nullable fields documented as such: `name_zh` (players), `salary`, `college`, `draft`, `injury`, `odds`, `attendance`, `venue.capacity`, ranks (null when not qualified).
 
 
+## Room Management (v2 additive)
+- `POST /api/v1/groups/:id/leave` (Auth): leaves room; if owner leaves and other members exist, transfers ownership to earliest member, otherwise deletes room. Returns `{ ok: true, transferred_to?, deleted }`.
+- `DELETE /api/v1/groups/:id` (Auth, owner only): disbands room and cascades members & room lineups. Returns `{ ok: true, deleted: true }`.
+
 ## Regenerating examples / tests
 - `cd /workspace/work/nba-web && tests/curl-test.sh` (54 curl+jq assertions, all endpoints, CORS, 404/400/405, snapshot==live).
 - Examples: the python snippet that wrote `API-EXAMPLES.md` just GETs each endpoint and trims arrays.

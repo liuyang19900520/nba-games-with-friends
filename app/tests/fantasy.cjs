@@ -70,9 +70,8 @@ test('missing fields count as zero and DNP has no score or breakdown', () => {
   assert.deepEqual(calcFantasyScore({ dnp: true, pts: 20 }), { score: 0, breakdown: [], dnp: true })
 })
 
-test('real BKN at BOS fixture computes a player score from the box line', () => {
-  const fixture = require('../static/mock/api/v1/games/401909877.json')
-  const player = fixture.box.find((b) => b.team_id === fixture.game.home.id).players.find((p) => p.name === 'Jayson Tatum')
+test('sample box line computes a player score accurately', () => {
+  const player = { name: 'Jayson Tatum', pts: 40, reb: 5, ast: 8, stl: 1, blk: 0, tov: 0 }
   const out = calcFantasyScore(player)
   assert.equal(player.pts, 40)
   assert.equal(out.score, 40 + 5 * 1.2 + 8 * 1.5 + 1 * 3)

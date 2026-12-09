@@ -336,6 +336,11 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
       await recomputeSeasonStats(season, 2);
     }
 
+    // 5. Prune old sync_runs (>30 days) on non-games-only runs to keep DB usage minimal
+    if (!gamesOnly) {
+      await pool.query(`DELETE FROM public.sync_runs WHERE started_at < now() - interval '30 days'`);
+    }
+
     await pool.query(`UPDATE public.sync_runs SET status='ok', items_synced=$2, finished_at=now() WHERE id=$1`, [runId, items]);
     console.log(`[sync] provider=${provider.name} ok, items=${items}`);
     return { runId, items, scope };

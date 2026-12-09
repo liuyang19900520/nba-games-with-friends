@@ -262,6 +262,15 @@ async function main() {
       });
       assert(status === 400 && data?.error?.code === 'game_started', `Expected 400 game_started, got ${status}: ${JSON.stringify(data)}`);
     });
+
+    await test('DELETE /api/v1/groups/:id disbands the test room cleanly', async () => {
+      assert(testGroup?.id, 'No testGroup');
+      const { status, data } = await req(`/api/v1/groups/${testGroup.id}`, {
+        method: 'DELETE',
+        token,
+      });
+      assert(status === 200 && data?.ok === true && data?.deleted === true, `Delete group failed (${status}): ${JSON.stringify(data)}`);
+    });
   }
 
   // 4. Real Box-Score Fantasy Scoring Math Verification (on latest final game date)

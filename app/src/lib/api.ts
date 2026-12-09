@@ -101,6 +101,8 @@ export const api = {
   createGroup: (body: { name: string; salary_cap?: number; rules?: any }) => requestAuth('POST', '/api/v1/groups', body),
   joinGroup: (code: string) => requestAuth('POST', '/api/v1/groups/join', { code }),
   updateGroupRules: (id: number | string, body: { name?: string; salary_cap?: number; rules?: any }) => requestAuth('PUT', `/api/v1/groups/${id}/rules`, body),
+  leaveGroup: (id: number | string) => requestAuth('POST', `/api/v1/groups/${id}/leave`, {}),
+  deleteGroup: (id: number | string) => requestAuth('DELETE', `/api/v1/groups/${id}`),
   getLineup: (date: string, groupId?: number | null) => requestAuth('GET', `/api/v1/lineups?date=${date}${groupId ? `&group_id=${groupId}` : ''}`),
   saveLineup: (body: { date: string; group_id?: number | null; slots: Record<string, number>; locked?: boolean }) => requestAuth('PUT', '/api/v1/lineups', body),
   matchups: (date: string, groupId?: number | null, slotsQs?: string) =>
