@@ -262,10 +262,13 @@ async function main() {
       const { data: gd } = await req(`/api/v1/games/${finalGame.id}`);
       const played = (gd?.box || []).flatMap((b) => b.players || []).find((p) => !p.dnp && p.pts > 0);
       if (!played) return;
+      const pInfo = allPlayers.find((p) => Number(p.id) === Number(played.player_id));
+      const pos = String(pInfo?.position || 'G').toUpperCase();
+      const slotKey = pos.includes('C') ? 'C' : pos.includes('F') ? 'F1' : 'G1';
       const { status, data } = await req('/api/v1/lineups', {
         method: 'PUT',
         token,
-        body: { date: finalGame.date, group_id: testGroup.id, slots: { C: played.player_id }, locked: false },
+        body: { date: finalGame.date, group_id: testGroup.id, slots: { [slotKey]: played.player_id }, locked: false },
       });
       assert(status === 400 && data?.error?.code === 'game_started', `Expected 400 game_started, got ${status}: ${JSON.stringify(data)}`);
     });
