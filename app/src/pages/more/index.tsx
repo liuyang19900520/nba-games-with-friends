@@ -36,6 +36,7 @@ export default function Profile() {
   const [friendsLoading, setFriendsLoading] = useState(false)
   const [friendsErr, setFriendsErr] = useState('')
   const [friendCodeInput, setFriendCodeInput] = useState('')
+  const [addFriendOpen, setAddFriendOpen] = useState(false)
 
   const loadFriends = async () => {
     const cur = loadAuthSession()
@@ -236,35 +237,33 @@ export default function Profile() {
           </View>
         ) : (
           <View>
-            <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <Text className='dim small'>
+            <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px' }}>
+              <Text
+                className='dim small num flex1'
+                onClick={() => friendsData?.my_friend_code && Taro.setClipboardData({ data: friendsData.my_friend_code }).then(() => Taro.showToast({ title: zh ? '已复制好友码' : 'Copied', icon: 'none' })).catch(() => {})}
+              >
                 {friendsData?.my_friend_code
-                  ? (zh ? `我的好友码: ${friendsData.my_friend_code}` : `My Friend Code: ${friendsData.my_friend_code}`)
+                  ? (zh ? `我的好友码: ${friendsData.my_friend_code} (点按复制)` : `My Code: ${friendsData.my_friend_code} (tap to copy)`)
                   : (friendsLoading ? (zh ? '正在加载好友码...' : 'Loading code...') : (zh ? '我的好友码暂不可用' : 'Friend code unavailable'))}
               </Text>
-              {friendsData?.my_friend_code ? (
-                <Text
-                  className='blue small'
-                  onClick={() => Taro.setClipboardData({ data: friendsData.my_friend_code }).then(() => Taro.showToast({ title: zh ? '已复制好友码' : 'Copied', icon: 'none' })).catch(() => {})}
-                >
-                  {zh ? '复制好友码' : 'Copy Code'}
-                </Text>
-              ) : (
-                <Text className='blue small' onClick={loadFriends}>{zh ? '刷新' : 'Refresh'}</Text>
-              )}
-            </View>
-
-            <View className='row' style={{ gap: '8px', marginBottom: '6px' }}>
-              <Input
-                className='pr-fr-input flex1'
-                placeholder={zh ? '输入对方好友码添加好友' : 'Enter friend code'}
-                value={friendCodeInput}
-                onInput={(e) => setFriendCodeInput(e.detail.value)}
-              />
-              <View className='btn sm primary' onClick={handleRequestFriend}>
-                <Text>{zh ? '加好友' : 'Add'}</Text>
+              <View className='btn sm secondary' onClick={() => setAddFriendOpen(!addFriendOpen)}>
+                <Text>{addFriendOpen ? (zh ? '收起' : 'Close') : (zh ? '+ 加好友' : '+ Add')}</Text>
               </View>
             </View>
+
+            {addFriendOpen && (
+              <View className='row' style={{ gap: '8px', marginBottom: '8px', marginTop: '6px' }}>
+                <Input
+                  className='pr-fr-input flex1'
+                  placeholder={zh ? '输入对方好友码添加好友' : 'Enter friend code'}
+                  value={friendCodeInput}
+                  onInput={(e) => setFriendCodeInput(e.detail.value)}
+                />
+                <View className='btn sm primary' onClick={async () => { await handleRequestFriend(); setAddFriendOpen(false) }}>
+                  <Text>{zh ? '发送' : 'Send'}</Text>
+                </View>
+              </View>
+            )}
 
             {friendsErr ? (
               <View className='row' style={{ justifyContent: 'space-between', padding: '6px 0' }}>

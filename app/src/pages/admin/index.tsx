@@ -73,7 +73,7 @@ export default function AdminSync() {
             {!session && (
               <View className='btn sm primary' onClick={startGoogleOAuth}><Text>Google 登录</Text></View>
             )}
-            <View className='btn sm ghost' onClick={() => go('/pages/more/index')}><Text>返回个人中心</Text></View>
+            <View className='btn sm ghost' onClick={() => Taro.navigateBack().catch(() => Taro.redirectTo({ url: '/pages/more/index' }))}><Text>返回个人中心</Text></View>
           </View>
         </View>
       </View>

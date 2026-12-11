@@ -1,11 +1,11 @@
 @import '../../theme.less';
-.home-hero { padding: 14px 14px 4px; display: flex; flex-direction: column; gap: 10px; }
+.home-hero { padding: 12px 14px 2px; display: flex; flex-direction: column; gap: 8px; }
 .home-brand-row { display: flex; justify-content: space-between; align-items: center; }
 .home-brand { font-size: 20px; font-weight: 800; color: #fff; letter-spacing: -0.2px; }
-.home-season-tag { padding: 4px 10px; border-radius: @r-pill; background: @elevated; border: 1px solid @card-border; color: @dim; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-season-tag { padding: 3px 10px; border-radius: @r-pill; background: @elevated; border: 1px solid @card-border; color: @dim; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .home-play-card {
-  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
   background: linear-gradient(135deg, #172236 0%, @surface 100%);
   border-color: rgba(86, 212, 240, 0.22);
 }
@@ -13,16 +13,14 @@
 .home-dot { width: 8px; height: 8px; border-radius: 50%; background: @orange; flex-shrink: 0; }
 .home-dot.ok { background: @green; }
 
-.home-status-card { padding: 12px 14px; }
-.home-leaders-scroll { white-space: nowrap; }
-.home-leader-pill {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 7px 11px; border-radius: 10px;
-  background: @elevated; border: 1px solid @hairline; flex-shrink: 0;
+.home-quick-row { display: flex; align-items: center; gap: 8px; }
+.home-quick-pill {
+  display: flex; align-items: center; gap: 7px;
+  min-height: 36px; padding: 0 11px; border-radius: 10px;
+  background: @surface; border: 1px solid @card-border; box-sizing: border-box; min-width: 0;
 }
-.home-leader-pill:active { opacity: 0.78; }
-
-.home-inj-bar { min-height: 44px; padding: 0 14px; background: rgba(248, 113, 113, 0.08); border-color: rgba(248, 113, 113, 0.2); }
-.home-inj-bar:active { opacity: 0.78; }
+.home-quick-pill:active { opacity: 0.78; }
+.home-quick-pill.inj { background: rgba(248, 113, 113, 0.08); border-color: rgba(248, 113, 113, 0.2); flex-shrink: 0; }
 .home-inj-dot { width: 7px; height: 7px; border-radius: 50%; background: @red; flex-shrink: 0; }
+
 

@@ -4,7 +4,7 @@ import { View, Text, Input, ScrollView, Image } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api, asset } from '../../lib/api'
-import { t, getLang } from '../../lib/i18n'
+import { getLang } from '../../lib/i18n'
 import { useFetch, useTabPage, go } from '../../lib/hooks'
 import { addDays, etToday, localTime, money, stat } from '../../lib/fmt'
 import { teamName, logoOf, headshotOf } from '../../lib/teams'
@@ -16,6 +16,7 @@ import {
 import { loadAuthSession, startGoogleOAuth } from '../../lib/supabaseAuth'
 import { Loader, Img } from '../../components/ui'
 import BottomNav from '../../components/BottomNav'
+import RoomSwitcherSheet from '../../components/RoomSwitcherSheet'
 import { SLOTS, STRATEGIES, AiStrategy, AiResult, generateAiLineup } from '../../lib/aiLineup'
 import './index.less'
 
@@ -36,6 +37,8 @@ export default function Lineup() {
   const [locked, setLocked] = useState<boolean>(!!initSaved.locked)
   const [cap, setCap] = useState<number>(() => loadCap())
   const [room, setRoom] = useState<RoomState>(() => loadRoom())
+  const [groups, setGroups] = useState<any[]>([])
+  const [roomSheetOpen, setRoomSheetOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [open, setOpen] = useState<Slot | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
@@ -65,6 +68,55 @@ export default function Lineup() {
     return s
   }, [games.data, gameDay])
 
+  const loadRoomLineup = async (targetRoom: RoomState) => {
+    setRoom(targetRoom)
+    saveRoom(targetRoom)
+    if (targetRoom.salary_cap) setCap(targetRoom.salary_cap)
+    if (!auth?.access_token) return
+    try {
+      const remote = await api.getLineup(gameDay, targetRoom.id)
+      if (remote?.slots && Object.keys(remote.slots).length > 0) {
+        setSlots(remote.slots)
+        setLocked(!!remote.locked)
+        saveLineup({ date: gameDay, locked: !!remote.locked, slots: remote.slots })
+      } else {
+        setSlots({})
+        setLocked(false)
+        saveLineup({ date: gameDay, locked: false, slots: {} })
+      }
+    } catch (_) { /* keep current draft on error */ }
+  }
+
+  const handleSelectRoom = async (groupId: number | null) => {
+    if (groupId === null) {
+      await loadRoomLineup({ id: null, code: '', name: '个人单排', salary_cap: 185_000_000 })
+      return
+    }
+    const matched = groups.find((g) => g.id === groupId)
+    if (matched) {
+      await loadRoomLineup({
+        id: matched.id,
+        code: matched.invite_code,
+        name: matched.name,
+        salary_cap: Number(matched.salary_cap) || 185_000_000,
+        role: matched.role,
+        rules: matched.rules,
+      })
+    }
+  }
+
+  const handleRoomReady = async (g: any) => {
+    setGroups((prev) => [g, ...prev.filter((x) => x.id !== g.id)])
+    await loadRoomLineup({
+      id: g.id,
+      code: g.invite_code,
+      name: g.name,
+      salary_cap: Number(g.salary_cap) || 185_000_000,
+      role: g.role,
+      rules: g.rules,
+    })
+  }
+
   // Sync active room and saved lineup from backend when signed in
   useEffect(() => {
     if (!auth?.access_token) return
@@ -72,17 +124,22 @@ export default function Lineup() {
     ;(async () => {
       try {
         const me = await api.me()
-        const groups: any[] = me?.groups || []
+        const list: any[] = me?.groups || []
+        if (active) setGroups(list)
         let activeRoom = room
-        if (groups.length) {
-          const matched = groups.find((g) => g.id === room.id) || groups[0]
-          activeRoom = {
-            id: matched.id,
-            code: matched.invite_code,
-            name: matched.name,
-            salary_cap: Number(matched.salary_cap) || cap,
-            role: matched.role,
-            rules: matched.rules,
+        if (room.id) {
+          const matched = list.find((g) => g.id === room.id)
+          if (matched) {
+            activeRoom = {
+              id: matched.id,
+              code: matched.invite_code,
+              name: matched.name,
+              salary_cap: Number(matched.salary_cap) || cap,
+              role: matched.role,
+              rules: matched.rules,
+            }
+          } else {
+            activeRoom = { id: null, code: '', name: '个人单排', salary_cap: 185_000_000 }
           }
           if (active) {
             setRoom(activeRoom)
@@ -196,9 +253,9 @@ export default function Lineup() {
     <View className='page'>
       <View className='lu-h'>
         <View className='lu-top-row'>
-          <Text className='lu-title'>{zh() ? <>选择今晚的 <Text className='blue'>5 名球员</Text></> : <>Select <Text className='blue'>5 Players</Text></>}</Text>
-          <View className='room-pill' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-            <Text className='room-pill-t'>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
+          <Text className='lu-title'>{zh() ? <>今晚 <Text className='blue'>5 人首发</Text></> : <>Tonight's <Text className='blue'>Starting 5</Text></>}</Text>
+          <View className='room-pill' onClick={() => setRoomSheetOpen(true)}>
+            <Text className='room-pill-t'>{!room.id && !zh() ? 'Solo Mode' : room.name} ▾</Text>
           </View>
         </View>
         <Text className='dim small'>
@@ -243,7 +300,7 @@ export default function Lineup() {
         </View>
       </View>
 
-      {/* Neon Court */}
+      {/* Interactive Court */}
       <View className='court'>
         <Image className='court-bg' src={asset('/img/court.png')} mode='scaleToFill' />
         {SLOTS.map((s) => {
@@ -268,7 +325,7 @@ export default function Lineup() {
         })}
       </View>
 
-      {/* Action Bar — Clear Primary CTA + Secondary Utilities */}
+      {/* Action Bar — Single Focused Primary CTA + 2 Clean Utilities */}
       <View className='lu-actions'>
         {!locked ? (
           <>
@@ -278,7 +335,6 @@ export default function Lineup() {
             <View className='lu-sub-actions'>
               <View className='btn sm secondary flex1' onClick={handleAutoFill}>{zh() ? '⚡ 凑满' : '⚡ Auto'}</View>
               <View className='btn sm ai-btn flex1' onClick={() => setAiOpen(true)}>✨ {zh() ? 'AI 选阵' : 'AI Pick'}</View>
-              <View className='btn sm ghost' onClick={() => { setSlots({}); setLocked(false) }}>{zh() ? '清空' : 'Clear'}</View>
             </View>
           </>
         ) : (
@@ -294,38 +350,48 @@ export default function Lineup() {
         )}
       </View>
 
-      {/* Tonight's Games */}
+      {/* Picked Players (Directly grouped under Court per Gestalt Proximity) */}
+      {picked.length > 0 && (
+        <View className='lu-sec'>
+          <View className='row' style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+            <Text className='lu-sec-t' style={{ margin: 0 }}>{zh() ? `已选阵容 (${picked.length}/5)` : `Selected (${picked.length}/5)`}</Text>
+            {!locked && (
+              <Text className='dim small' style={{ padding: '4px 6px' }} onClick={() => { setSlots({}); setLocked(false) }}>
+                {zh() ? '清空' : 'Clear'}
+              </Text>
+            )}
+          </View>
+          {picked.map((p) => {
+            const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
+            return (
+              <PickedCard key={p.id} p={p} locked={locked || tipLocked} tipLocked={tipLocked} onRemove={() => {
+                if (locked || tipLocked) return
+                setSlots((s) => { const n = { ...s }; (Object.keys(n) as Slot[]).forEach((k) => { if (n[k]?.id === p.id) delete n[k] }); return n })
+              }} />
+            )
+          })}
+        </View>
+      )}
+
+      {/* Tonight's Games (Reference Strip Below Roster) */}
       <View className='lu-sec'>
-        <Text className='lu-sec-t'>{zh() ? '今晚比赛' : "Tonight's games"} {night ? <Text className='dim small'>({night} ET)</Text> : null}</Text>
+        <View className='row' style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+          <Text className='lu-sec-t' style={{ margin: 0 }}>{zh() ? '今晚比赛' : "Tonight's games"} {night ? <Text className='dim small'>({night} ET)</Text> : null}</Text>
+          <Text className='dim small'>{auth ? (zh() ? '云端同步' : 'Synced') : (zh() ? '本地草稿' : 'Local draft')}</Text>
+        </View>
         <Loader loading={games.loading && !games.data} error={games.error} onRetry={games.reload} empty={!games.loading && !tonight.length}>
           <ScrollView scrollX className='tg'>
             {tonight.map((g: any) => (
               <View key={g.id} className='tg-i card' onClick={() => go(`/pages/game/index?id=${g.id}`)}>
                 <View className='row'><Img src={logoOf(g.away)} size={18} round={false} /><Text className='tg-n'>{teamName(g.away)}</Text></View>
                 <View className='row'><Img src={logoOf(g.home)} size={18} round={false} /><Text className='tg-n'>{teamName(g.home)}</Text></View>
-                <Text className='blue small'>{localTime(g.start_time)}</Text>
+                <Text className='blue small num'>{localTime(g.start_time)}</Text>
               </View>
             ))}
           </ScrollView>
         </Loader>
       </View>
 
-      {/* Picked Players */}
-      <View className='lu-sec'>
-        {picked.map((p) => {
-          const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
-          return (
-            <PickedCard key={p.id} p={p} locked={locked || tipLocked} tipLocked={tipLocked} onRemove={() => {
-              if (locked || tipLocked) return
-              setSlots((s) => { const n = { ...s }; (Object.keys(n) as Slot[]).forEach((k) => { if (n[k]?.id === p.id) delete n[k] }); return n })
-            }} />
-          )
-        })}
-        <View className='lu-links'>
-          <Text className='blue small' onClick={() => go('/pages/teams/index')}>{t('allTeams')} ›</Text>
-          <Text className='dim small'>{auth ? (zh() ? '☁️ 已连接云端同步' : '☁️ Cloud synced') : (zh() ? '本地草稿 · 登录后同步好友局' : 'Local draft · Sign in to sync')}</Text>
-        </View>
-      </View>
       {open && (
         <Picker
           slot={open}
@@ -355,6 +421,16 @@ export default function Lineup() {
           }}
         />
       )}
+
+      <RoomSwitcherSheet
+        open={roomSheetOpen}
+        auth={auth}
+        room={room}
+        groups={groups}
+        onClose={() => setRoomSheetOpen(false)}
+        onSelectRoom={handleSelectRoom}
+        onRoomReady={handleRoomReady}
+      />
       <BottomNav active='lineup' />
     </View>
   )

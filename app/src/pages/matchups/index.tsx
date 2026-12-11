@@ -2,7 +2,7 @@
 //  - My Starting 5: real daily box-score stats from player_game_stats + FantasyRules breakdown
 //  - Friends Room PK: real room leaderboard + 5v5 slot-by-slot head-to-head comparison
 //  - Rules Tab: switch presets or tweak weights (persisted to room when owner)
-import { View, Text, Input } from '@tarojs/components'
+import { View, Text, ScrollView } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
@@ -20,6 +20,8 @@ import {
 } from '../../lib/scoring'
 import { Loader, Seg, Img } from '../../components/ui'
 import BottomNav from '../../components/BottomNav'
+import RoomSwitcherSheet from '../../components/RoomSwitcherSheet'
+import FriendsSheet from '../../components/FriendsSheet'
 import './index.less'
 
 const TODAY = process.env.TARO_APP_DEFAULT_DATE || etToday()
@@ -29,7 +31,7 @@ export default function Matchups() {
   useTabPage('matchups')
   const [auth, setAuth] = useState(() => loadAuthSession())
   const initTab = (Taro.getCurrentInstance().router?.params?.tab as any) || 'my5'
-  const [tab, setTab] = useState<'my5' | 'friends' | 'history' | 'rules'>(['my5', 'friends', 'history', 'rules'].includes(initTab) ? initTab : 'my5')
+  const [tab, setTab] = useState<'my5' | 'friends' | 'history'>(['my5', 'friends', 'history'].includes(initTab) ? initTab : 'my5')
   const [saved, setSaved] = useState(() => loadLineup())
   const [cap] = useState(() => loadCap())
   const [rule, setRule] = useState<FantasyRules>(() => loadRule())
@@ -41,12 +43,12 @@ export default function Matchups() {
   const [friendsLoading, setFriendsLoading] = useState(false)
   const [friendsErr, setFriendsErr] = useState('')
   const [historyData, setHistoryData] = useState<any>(null)
-  const [friendCodeInput, setFriendCodeInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
-  const [joinCode, setJoinCode] = useState('')
-  const [newRoomName, setNewRoomName] = useState('')
   const [selectedUserId, setSelectedUserId] = useState('')
+  const [roomSheetOpen, setRoomSheetOpen] = useState(false)
+  const [friendsSheetOpen, setFriendsSheetOpen] = useState(false)
+  const [rulesSheetOpen, setRulesSheetOpen] = useState(false)
 
   const buildSlotsQs = (s: Record<string, any>) =>
     LINEUP_SLOTS.map((k) => (s[k.key]?.id ? `${k.key}:${s[k.key].id}` : '')).filter(Boolean).join(',')
@@ -175,8 +177,10 @@ export default function Matchups() {
     const nextAuth = loadAuthSession()
     setAuth((prev) => (prev?.access_token === nextAuth?.access_token ? prev : nextAuth))
     const pTab = Taro.getCurrentInstance().router?.params?.tab as any
-    if (['my5', 'friends', 'history', 'rules'].includes(pTab)) {
+    if (['my5', 'friends', 'history'].includes(pTab)) {
       setTab(pTab)
+    } else if (pTab === 'rules') {
+      setRulesSheetOpen(true)
     }
     const nextSaved = loadLineup()
     setSaved(nextSaved)
@@ -223,29 +227,6 @@ export default function Matchups() {
     return { cls: 'pending', label: zh() ? '待开赛' : 'Pending' }
   }
   const curStatus = statusMeta(settlementStatus)
-
-  const handleRequestFriend = async () => {
-    const code = friendCodeInput.trim().replace(/^#/, '')
-    if (!code) return
-    try {
-      const res = await api.requestFriend(code)
-      setFriendCodeInput('')
-      Taro.showToast({ title: res.auto_accepted ? (zh() ? '已互加好友' : 'Friend added') : (zh() ? '已发送好友申请' : 'Request sent'), icon: 'success' })
-      await loadFriendsAndHistory()
-    } catch (e: any) {
-      Taro.showToast({ title: e?.message || '添加失败', icon: 'none' })
-    }
-  }
-
-  const handleRespondFriend = async (id: number, action: 'accept' | 'decline') => {
-    try {
-      await api.respondFriend(id, action)
-      Taro.showToast({ title: action === 'accept' ? (zh() ? '已接受好友' : 'Accepted') : (zh() ? '已拒绝' : 'Declined'), icon: 'success' })
-      await loadFriendsAndHistory()
-    } catch (e: any) {
-      Taro.showToast({ title: e?.message || '操作失败', icon: 'none' })
-    }
-  }
 
   const handleInviteFriendToRoom = async (friendUserId: string, nickname: string) => {
     if (!room.id) return
@@ -294,44 +275,18 @@ export default function Matchups() {
     Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制邀请口令与链接' : 'Invite copied', icon: 'none' })).catch(() => {})
   }
 
-  const handleCreateRoom = async () => {
-    if (!auth?.access_token) {
-      startGoogleOAuth()
-      return
+  const handleRoomReady = async (g: any) => {
+    const nextRoom: RoomState = {
+      id: g.id,
+      code: g.invite_code,
+      name: g.name,
+      salary_cap: Number(g.salary_cap) || cap,
+      role: g.role,
+      rules: g.rules,
     }
-    try {
-      const res = await api.createGroup({ name: newRoomName.trim() || `${auth.user.name || 'NBA'} 的老友局`, salary_cap: cap, rules: rule })
-      const g = res.group
-      const nextRoom: RoomState = { id: g.id, code: g.invite_code, name: g.name, salary_cap: Number(g.salary_cap), role: 'owner', rules: g.rules }
-      setRoom(nextRoom)
-      saveRoom(nextRoom)
-      setNewRoomName('')
-      Taro.showToast({ title: zh() ? `已创建房间 #${g.invite_code}` : `Created #${g.invite_code}`, icon: 'success' })
-      await loadAll(g.id)
-    } catch (e: any) {
-      Taro.showToast({ title: e?.message || '创建失败', icon: 'none' })
-    }
-  }
-
-  const handleJoinRoom = async () => {
-    if (!auth?.access_token) {
-      startGoogleOAuth()
-      return
-    }
-    const code = joinCode.trim().replace(/^#/, '')
-    if (!code) return
-    try {
-      const res = await api.joinGroup(code)
-      const g = res.group
-      const nextRoom: RoomState = { id: g.id, code: g.invite_code, name: g.name, salary_cap: Number(g.salary_cap), role: g.role, rules: g.rules }
-      setRoom(nextRoom)
-      saveRoom(nextRoom)
-      setJoinCode('')
-      Taro.showToast({ title: zh() ? `已加入房间「${g.name}」` : `Joined ${g.name}`, icon: 'success' })
-      await loadAll(g.id)
-    } catch (e: any) {
-      Taro.showToast({ title: e?.message || '加入失败', icon: 'none' })
-    }
+    setRoom(nextRoom)
+    saveRoom(nextRoom)
+    await loadAll(g.id)
   }
 
   const handleLeaveRoom = () => {
@@ -383,9 +338,11 @@ export default function Matchups() {
       <View className='mu-h'>
         <View className='mu-top'>
           <View className='flex1' style={{ minWidth: 0 }}>
-            <Text className='h-title'>{zh() ? '赛日计分与好友对战' : 'Matchups & Scoring'}</Text>
+            <Text className='h-title'>{zh() ? '赛日对战' : 'Matchups'}</Text>
             <View className='mu-meta-row'>
-              <Text className='dim small'>{!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
+              <View className='mu-room-pill' onClick={() => setRoomSheetOpen(true)}>
+                <Text className='mu-room-pill-t'>{!room.id && !zh() ? 'Solo Mode' : room.name} ▾</Text>
+              </View>
               <View className='mu-date-nav'>
                 <View className='mu-date-btn' onClick={() => setGameDate(addDays(gameDate, -1))}><Text>‹</Text></View>
                 <Text className='small mu-date-txt'>{gameDate}</Text>
@@ -402,9 +359,8 @@ export default function Matchups() {
           <Seg
             items={[
               ['my5', zh() ? '我的计分' : 'My 5'],
-              ['friends', zh() ? '好友 PK' : 'Friends'],
+              ['friends', zh() ? '好友 PK' : 'Friends PK'],
               ['history', zh() ? '战绩' : 'History'],
-              ['rules', zh() ? '计分规则' : 'Rules'],
             ]}
             value={tab}
             onChange={(v) => setTab(v as any)}
@@ -419,7 +375,7 @@ export default function Matchups() {
               {zh() ? '你还没有锁定今日 5 人首发阵容' : 'No 5-player lineup locked yet'}
             </Text>
             <Text className='dim small' style={{ display: 'block', margin: '8px 0 14px' }}>
-              {zh() ? '前往 Lineup 球场按薪资帽选满 5 名球员并锁阵，即可参与真实比赛 Box Score 实时计分。' : 'Pick 5 players under the salary cap on Lineup to join live scoring.'}
+              {zh() ? '前往选阵球场按薪资帽选满 5 名球员并锁阵，即可参与真实比赛 Box Score 实时计分。' : 'Pick 5 players under the salary cap on Lineup to join live scoring.'}
             </Text>
             <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
               <View className='btn sm primary' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
@@ -476,7 +432,7 @@ export default function Matchups() {
                 ))}
               </View>
 
-              <View className='formula-bar' onClick={() => setTab('rules')}>
+              <View className='formula-bar' onClick={() => setRulesSheetOpen(true)}>
                 <Text className='dim small'>{zh() ? '当前规则：' : 'Rule: '}{activePreset ? (zh() ? activePreset.nameZh : activePreset.nameEn) : (zh() ? '自定义规则' : 'Custom')}</Text>
                 <Text className='blue small'>{zh() ? '调整规则 ›' : 'Edit ›'}</Text>
               </View>
@@ -547,197 +503,48 @@ export default function Matchups() {
         {/* TAB 2: FRIENDS LEADERBOARD & 5v5 HEAD-TO-HEAD PK */}
         {tab === 'friends' && (
           <View className='mu-sec'>
-            {/* Friends List Card (always visible at the top of Friends tab) */}
-            <View className='card room-bar'>
-              <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
-                  👥 {zh() ? `我的好友 (${(friendsData?.friends || []).length})` : `My Friends (${(friendsData?.friends || []).length})`}
+            {/* Sleek Context Bar: Room Switcher + Friends Sheet + Invite (Zero raw forms on main screen) */}
+            <View className='card mu-ctx-bar'>
+              <View className='flex1' style={{ minWidth: 0 }} onClick={() => setRoomSheetOpen(true)}>
+                <Text className='bold ell' style={{ color: '#fff', fontSize: '15px', display: 'block' }}>
+                  {!room.id && !zh() ? 'Solo Mode' : room.name} <Text className='blue'>▾</Text>
                 </Text>
-                {auth ? (
-                  friendsData?.my_friend_code ? (
-                    <Text
-                      className='blue small'
-                      onClick={() => Taro.setClipboardData({ data: friendsData.my_friend_code }).then(() => Taro.showToast({ title: zh() ? '已复制好友码' : 'Copied', icon: 'none' })).catch(() => {})}
-                    >
-                      {zh() ? `我的好友码: ${friendsData.my_friend_code}` : `Code: ${friendsData.my_friend_code}`}
-                    </Text>
-                  ) : (
-                    <Text className='blue small' onClick={loadFriendsOnly}>
-                      {friendsLoading ? (zh() ? '加载中...' : 'Loading...') : (zh() ? '↻ 刷新好友码' : '↻ Refresh')}
-                    </Text>
-                  )
-                ) : (
-                  <Text className='blue small' onClick={() => Taro.redirectTo({ url: '/pages/more/index' })}>
-                    {zh() ? '去登录 ›' : 'Sign in ›'}
-                  </Text>
-                )}
+                <Text className='dim small num' style={{ display: 'block', marginTop: '2px' }}>
+                  {room.code
+                    ? (zh() ? `#${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `#${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)
+                    : (zh() ? '点击切换、加入或创建老友局' : 'Tap to switch, join or create a room')}
+                </Text>
               </View>
-
-              {!auth ? (
-                <View style={{ padding: '4px 0' }}>
-                  <Text className='dim small' style={{ display: 'block', marginBottom: '8px' }}>
-                    {zh() ? '登录后可查看你的专属好友码、好友列表，并直接邀好友进房 PK' : 'Sign in to view your friend code, friends list, and invite friends to PK rooms'}
-                  </Text>
-                  <View className='row' style={{ gap: '8px' }}>
-                    <View className='btn sm primary flex1' onClick={startGoogleOAuth}>{zh() ? 'Google 登录' : 'Sign in with Google'}</View>
-                    <View className='btn sm ghost' onClick={() => Taro.redirectTo({ url: '/pages/more/index' })}>{zh() ? '邮箱登录' : 'Email Sign in'}</View>
-                  </View>
+              <View className='row' style={{ gap: '6px', flexShrink: 0 }}>
+                <View className='btn sm ghost' onClick={() => setFriendsSheetOpen(true)}>
+                  <Text>{zh() ? `好友 (${(friendsData?.friends || []).length})` : `Friends (${(friendsData?.friends || []).length})`}</Text>
+                  {(friendsData?.incoming_requests || []).length > 0 && <View className='mu-badge-dot' />}
                 </View>
-              ) : (
-                <>
-                  <View className='row' style={{ gap: '8px', marginBottom: '6px' }}>
-                    <Input
-                      className='room-input flex1'
-                      placeholder={zh() ? '输入对方好友码添加好友' : 'Enter friend code'}
-                      value={friendCodeInput}
-                      onInput={(e) => setFriendCodeInput(e.detail.value)}
-                    />
-                    <View className='btn sm secondary' onClick={handleRequestFriend}>{zh() ? '加好友' : 'Add'}</View>
-                  </View>
-
-                  {friendsErr ? (
-                    <View className='row' style={{ justifyContent: 'space-between', padding: '6px 2px' }}>
-                      <Text className='small' style={{ color: '#F87171' }}>{friendsErr}</Text>
-                      <Text className='blue small' onClick={loadFriendsOnly}>{zh() ? '重试' : 'Retry'}</Text>
-                    </View>
-                  ) : null}
-
-                  {(friendsData?.incoming_requests || []).map((req: any) => (
-                    <View key={req.friendship_id} className='lb-row' style={{ marginTop: '6px' }}>
-                      <View className='flex1'>
-                        <Text className='bold' style={{ color: '#fff', fontSize: '12px' }}>{req.nickname}</Text>
-                        <Text className='dim small' style={{ display: 'block' }}>{zh() ? '请求添加你为好友' : 'Sent friend request'}</Text>
-                      </View>
-                      <View className='row' style={{ gap: '6px' }}>
-                        <View className='btn sm primary' onClick={() => handleRespondFriend(req.friendship_id, 'accept')}>{zh() ? '接受' : 'Accept'}</View>
-                        <View className='btn sm ghost' onClick={() => handleRespondFriend(req.friendship_id, 'decline')}>{zh() ? '拒绝' : 'Decline'}</View>
-                      </View>
-                    </View>
-                  ))}
-
-                  {(friendsData?.outgoing_requests || []).map((req: any) => (
-                    <View key={req.friendship_id} className='row' style={{ justifyContent: 'space-between', padding: '4px 2px' }}>
-                      <Text className='dim small'>{req.nickname} ({req.friend_code})</Text>
-                      <Text className='dim small'>{zh() ? '等待对方确认' : 'Pending'}</Text>
-                    </View>
-                  ))}
-
-                  {(friendsData?.friends || []).length > 0 ? (
-                    <View style={{ marginTop: '6px' }}>
-                      {(friendsData.friends || []).map((fr: any) => {
-                        const inCurRoom = (matchupData?.members || []).some((m: any) => m.user_id === fr.user_id)
-                        return (
-                          <View key={fr.friendship_id} className='row' style={{ justifyContent: 'space-between', padding: '6px 2px' }}>
-                            <Text style={{ color: '#F1F5F9', fontSize: '13px' }}>🤝 {fr.nickname} <Text className='dim small'>({fr.friend_code})</Text></Text>
-                            {room.id && room.role === 'owner' && !inCurRoom ? (
-                              <View className='btn sm secondary' onClick={() => handleInviteFriendToRoom(fr.user_id, fr.nickname)}>
-                                {zh() ? '邀进本房' : 'Invite'}
-                              </View>
-                            ) : (
-                              <Text className='dim small'>{inCurRoom ? (zh() ? '已在本房' : 'In room') : (zh() ? '已互加好友' : 'Friends')}</Text>
-                            )}
-                          </View>
-                        )
-                      })}
-                    </View>
-                  ) : (!friendsLoading && !friendsErr && (friendsData?.incoming_requests || []).length === 0 && (friendsData?.outgoing_requests || []).length === 0 ? (
-                    <Text className='dim small' style={{ display: 'block', padding: '6px 2px 2px' }}>
-                      {zh() ? '暂无好友 · 点击上方好友码复制发给朋友，或输入对方好友码添加' : 'No friends yet — tap your code above to share or enter a friend code to add.'}
-                    </Text>
-                  ) : null)}
-                </>
-              )}
-            </View>
-
-            {/* Friends Room Card */}
-            <View className='card room-bar'>
-              {!auth ? (
-                <View style={{ textAlign: 'center', padding: '6px 0' }}>
-                  <Text className='bold' style={{ color: '#fff', fontSize: '14px', display: 'block' }}>
-                    {zh() ? '登录后创建或加入好友房间 PK' : 'Sign in to create or join a room'}
-                  </Text>
-                  <Text className='dim small' style={{ display: 'block', margin: '4px 0 10px' }}>
-                    {zh() ? '与好友使用同一套薪资帽和计分规则，按真实比赛数据实时排行' : 'Compete with friends using real NBA box scores'}
-                  </Text>
-                  <View className='btn sm primary' onClick={startGoogleOAuth}>{zh() ? 'Google 登录' : 'Sign in with Google'}</View>
+                <View
+                  className='btn sm primary'
+                  onClick={() => (room.id ? setFriendsSheetOpen(true) : setRoomSheetOpen(true))}
+                >
+                  <Text>{room.id ? (zh() ? '+ 邀请' : '+ Invite') : (zh() ? '建房 / 加房' : 'Rooms')}</Text>
                 </View>
-              ) : (
-                <>
-                  <View style={{ marginBottom: '8px' }}>
-                    <Text className='bold' style={{ color: '#fff', fontSize: '15px', display: 'block' }}>
-                      🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}
-                    </Text>
-                    <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
-                      {room.code
-                        ? (zh() ? `房间口令 #${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `Room #${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)
-                        : (zh() ? '当前为个人单排，可创建或加入老友局' : 'Solo mode — create or join a room')}
-                    </Text>
-                  </View>
-
-                  {room.code ? (
-                    <View className='room-actions-row'>
-                      <View className='btn sm primary flex1' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
-                      {room.id ? (
-                        <View className='btn sm ghost' onClick={handleLeaveRoom}>{zh() ? '退出' : 'Leave'}</View>
-                      ) : null}
-                      {room.id && room.role === 'owner' ? (
-                        <View className='btn sm danger' onClick={handleDisbandRoom}>{zh() ? '解散' : 'Disband'}</View>
-                      ) : null}
-                    </View>
-                  ) : null}
-
-                  {groups.length > 0 && (
-                    <View className='row' style={{ gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
-                      <View
-                        className={'btn sm ' + (!room.id ? 'secondary' : 'ghost')}
-                        onClick={() => loadAll(null)}
-                      >
-                        <Text>{zh() ? '个人单排' : 'Solo'}</Text>
-                      </View>
-                      {groups.map((g) => (
-                        <View
-                          key={g.id}
-                          className={'btn sm ' + (g.id === room.id ? 'secondary' : 'ghost')}
-                          onClick={() => loadAll(g.id)}
-                        >
-                          <Text>{g.name}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-
-                  <View className='row' style={{ gap: '8px', marginBottom: '8px' }}>
-                    <Input
-                      className='room-input flex1'
-                      placeholder={zh() ? '输入房间口令加入（如 a1b2c3d4）' : 'Enter invite code to join'}
-                      value={joinCode}
-                      onInput={(e) => setJoinCode(e.detail.value)}
-                    />
-                    <View className='btn sm ghost' onClick={handleJoinRoom}>{zh() ? '加入房间' : 'Join'}</View>
-                  </View>
-
-                  <View className='row' style={{ gap: '8px' }}>
-                    <Input
-                      className='room-input flex1'
-                      placeholder={zh() ? '或输入新房间名称创建老友局' : 'New room name'}
-                      value={newRoomName}
-                      onInput={(e) => setNewRoomName(e.detail.value)}
-                    />
-                    <View className='btn sm secondary' onClick={handleCreateRoom}>{zh() ? '创建房间' : 'Create'}</View>
-                  </View>
-                </>
-              )}
+              </View>
             </View>
 
             <View className='card lb-card'>
-              <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-                <Text className='bold' style={{ color: '#fff', fontSize: '13px' }}>
-                  {zh() ? '今日好友积分榜（点击查看 5v5）' : 'Friends Leaderboard (Tap for 5v5)'}
+              <View className='row' style={{ justifyContent: 'space-between', marginBottom: '10px' }}>
+                <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
+                  {zh() ? '今日好友积分榜' : 'Friends Leaderboard'}
                 </Text>
                 <Text className={'mu-status-pill ' + curStatus.cls}>{curStatus.label}</Text>
               </View>
               {entries.length === 0 ? (
-                <Text className='dim small'>{zh() ? '该房间今日暂无已提交阵容，先去 Lineup 选阵吧！' : 'No lineups submitted for today yet.'}</Text>
+                <View style={{ padding: '10px 0 4px', textAlign: 'center' }}>
+                  <Text className='dim small' style={{ display: 'block', marginBottom: '10px' }}>
+                    {zh() ? '该房间今日暂无已提交阵容，选满 5 人锁阵即可参与实时排行' : 'No lineups submitted for today yet.'}
+                  </Text>
+                  <View className='btn sm primary' onClick={() => Taro.redirectTo({ url: '/pages/lineup/index' })}>
+                    <Text>{zh() ? '去选 5 名球员 ›' : 'Pick Starting 5 ›'}</Text>
+                  </View>
+                </View>
               ) : (
                 entries.map((e) => {
                   const isSel = !e.is_me && oppEntry?.user_id === e.user_id
@@ -963,24 +770,57 @@ export default function Matchups() {
           </View>
         )}
 
-        {/* TAB 4: SCORING RULES */}
-        {tab === 'rules' && (
-          <View className='mu-sec'>
-            <View className='card rule-card'>
+      </Loader>
+
+      <RoomSwitcherSheet
+        open={roomSheetOpen}
+        auth={auth}
+        room={room}
+        groups={groups}
+        onClose={() => setRoomSheetOpen(false)}
+        onSelectRoom={(gid) => loadAll(gid)}
+        onRoomReady={handleRoomReady}
+        onCopyInvite={handleCopyInvite}
+        onOpenFriends={() => setFriendsSheetOpen(true)}
+        onOpenRules={() => setRulesSheetOpen(true)}
+        onLeaveRoom={handleLeaveRoom}
+        onDisbandRoom={handleDisbandRoom}
+      />
+
+      <FriendsSheet
+        open={friendsSheetOpen}
+        auth={auth}
+        room={room}
+        roomMembers={matchupData?.members || []}
+        friendsData={friendsData}
+        friendsLoading={friendsLoading}
+        friendsErr={friendsErr}
+        onClose={() => setFriendsSheetOpen(false)}
+        onRefreshFriends={loadFriendsOnly}
+        onInviteFriend={handleInviteFriendToRoom}
+        onCopyInvite={room.code ? handleCopyInvite : undefined}
+      />
+
+      {rulesSheetOpen && (
+        <View className='rs-mask' onClick={() => setRulesSheetOpen(false)}>
+          <View className='rs-sheet' onClick={(e) => e.stopPropagation()}>
+            <View className='rs-head'>
+              <Text className='rs-title'>{zh() ? '计分规则设置' : 'Scoring Rules'}</Text>
+              <View className='rs-close' onClick={() => setRulesSheetOpen(false)}><Text>✕</Text></View>
+            </View>
+            <ScrollView scrollY className='rs-body'>
               <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-                <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
-                  {zh() ? '预设技术统计计分规则' : 'Scoring Rule Presets'}
-                </Text>
-                <Text className='blue small' onClick={() => go('/pages/fantasy/index')}>
-                  {zh() ? '完整 17 项规则编辑器 ›' : 'Full 17-Stat Editor ›'}
+                <Text className='rs-sec-t' style={{ marginBottom: 0 }}>{zh() ? '预设规则' : 'Presets'}</Text>
+                <Text className='blue small' onClick={() => { setRulesSheetOpen(false); go('/pages/fantasy/index') }}>
+                  {zh() ? '完整 17 项编辑器 ›' : '17-Stat Editor ›'}
                 </Text>
               </View>
-              <View className='rule-presets'>
+              <View className='rule-presets' style={{ marginBottom: '14px' }}>
                 {RULE_PRESETS.map((p) => {
                   const isOn = activePreset?.key === p.key
                   return (
                     <View key={p.key} className={'preset-item' + (isOn ? ' on' : '')} onClick={() => applyRule(p.rules)}>
-                      <Text className='bold' style={{ color: isOn ? '#6EE2F5' : '#fff', fontSize: '13px', display: 'block' }}>
+                      <Text className='bold' style={{ color: isOn ? '#56D4F0' : '#fff', fontSize: '13px', display: 'block' }}>
                         {zh() ? p.nameZh : p.nameEn}
                       </Text>
                       <Text className='dim small'>{formatRuleFormula(p.rules)}</Text>
@@ -988,36 +828,36 @@ export default function Matchups() {
                   )
                 })}
               </View>
-            </View>
 
-            <View className='card rule-card'>
-              <Text className='bold' style={{ color: '#fff', fontSize: '14px', display: 'block', marginBottom: '6px' }}>
+              <Text className='rs-sec-t'>
                 {room.id && room.role === 'owner'
-                  ? (zh() ? '快捷微调核心权重（房主保存后全房间生效）' : 'Quick Weight Adjustments (Room Owner)')
-                  : (zh() ? '快捷微调核心权重（本地预览）' : 'Quick Weight Adjustments')}
+                  ? (zh() ? '快捷微调权重（房主保存后全房间生效）' : 'Quick Weight Adjustments (Room Owner)')
+                  : (zh() ? '快捷微调权重（本地预览）' : 'Quick Weight Adjustments')}
               </Text>
-              {([
-                ['pts', zh() ? '得分 (PTS)' : 'Points (PTS)', 0.5],
-                ['reb', zh() ? '篮板 (REB)' : 'Rebounds (REB)', 0.2],
-                ['ast', zh() ? '助攻 (AST)' : 'Assists (AST)', 0.5],
-                ['stl', zh() ? '抢断 (STL)' : 'Steals (STL)', 0.5],
-                ['blk', zh() ? '盖帽 (BLK)' : 'Blocks (BLK)', 0.5],
-                ['fg3m', zh() ? '三分命中 (3PM)' : '3-Pointers (3PM)', 0.5],
-                ['tov', zh() ? '失误 (TOV)' : 'Turnovers (TOV)', 0.5],
-              ] as [string, string, number][]).map(([field, label, step]) => (
-                <View key={field} className='w-row'>
-                  <Text style={{ color: '#E0EFFF', fontSize: '13px' }}>{label}</Text>
-                  <View className='row' style={{ gap: '10px' }}>
-                    <View className='cap-step' onClick={() => updateWeight(field, -step)}>-</View>
-                    <Text className='w-val'>{getWeight(field)}</Text>
-                    <View className='cap-step' onClick={() => updateWeight(field, step)}>+</View>
+              <View className='rs-list' style={{ padding: '0 12px' }}>
+                {([
+                  ['pts', zh() ? '得分 (PTS)' : 'Points (PTS)', 0.5],
+                  ['reb', zh() ? '篮板 (REB)' : 'Rebounds (REB)', 0.2],
+                  ['ast', zh() ? '助攻 (AST)' : 'Assists (AST)', 0.5],
+                  ['stl', zh() ? '抢断 (STL)' : 'Steals (STL)', 0.5],
+                  ['blk', zh() ? '盖帽 (BLK)' : 'Blocks (BLK)', 0.5],
+                  ['fg3m', zh() ? '三分命中 (3PM)' : '3-Pointers (3PM)', 0.5],
+                  ['tov', zh() ? '失误 (TOV)' : 'Turnovers (TOV)', 0.5],
+                ] as [string, string, number][]).map(([field, label, step]) => (
+                  <View key={field} className='w-row'>
+                    <Text style={{ color: '#F1F5F9', fontSize: '13px' }}>{label}</Text>
+                    <View className='row' style={{ gap: '10px' }}>
+                      <View className='cap-step' onClick={() => updateWeight(field, -step)}>-</View>
+                      <Text className='w-val'>{getWeight(field)}</Text>
+                      <View className='cap-step' onClick={() => updateWeight(field, step)}>+</View>
+                    </View>
                   </View>
-                </View>
-              ))}
-            </View>
+                ))}
+              </View>
+            </ScrollView>
           </View>
-        )}
-      </Loader>
+        </View>
+      )}
 
       <BottomNav active='matchups' />
     </View>

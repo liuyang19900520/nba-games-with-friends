@@ -1,10 +1,10 @@
-import { View, Text, ScrollView } from '@tarojs/components'
+import { View, Text } from '@tarojs/components'
 import Taro, { useDidShow, useRouter } from '@tarojs/taro'
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
-import { useFetch, useTabPage, go } from '../../lib/hooks'
-import { headshotOf, teamName } from '../../lib/teams'
+import { useFetch, useTabPage } from '../../lib/hooks'
+import { headshotOf } from '../../lib/teams'
 import { tableName } from '../../lib/names'
 import { loadLineup, loadRoom, LINEUP_SLOTS } from '../../lib/scoring'
 import { Img } from '../../components/ui'
@@ -29,7 +29,7 @@ export default function Index() {
     setRoom(loadRoom())
   })
 
-  const topScorers: any[] = leadersQ.data?.leaders || []
+  const topScorer = leadersQ.data?.leaders?.[0] || null
   const injTeams: any[] = injQ.data?.teams || []
   const injCount = injTeams.reduce((sum, g) => sum + (g.injuries?.length || 0), 0)
   const pickedCount = LINEUP_SLOTS.filter((s) => saved.slots?.[s.key]).length
@@ -41,18 +41,13 @@ export default function Index() {
       <View className='home-hero'>
         {/* Compact Brand Header */}
         <View className='home-brand-row'>
-          <View>
-            <Text className='home-brand'>NBA <Text className='blue'>{zh() ? '赛况中心' : 'GAMEDAY'}</Text></Text>
-            <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-              {zh() ? '实时赛程 · 每日选阵 · 好友对战' : 'Live Schedule · Daily 5 · Friends PK'}
-            </Text>
-          </View>
+          <Text className='home-brand'>NBA <Text className='blue'>{zh() ? '赛况' : 'GAMES'}</Text></Text>
           <View className='home-season-tag'>
             <Text>{season - 1}-{String(season).slice(2)}</Text>
           </View>
         </View>
 
-        {/* Core Gameplay Loop Banner (Home -> Lineup -> Matchups) */}
+        {/* Compact Daily-5 Core Loop Strip (Home -> Lineup -> Matchups) */}
         <View
           className='home-play-card card'
           onClick={() => Taro.redirectTo({ url: isLocked ? '/pages/matchups/index' : '/pages/lineup/index' })}
@@ -60,70 +55,40 @@ export default function Index() {
           <View className='flex1'>
             <View className='row' style={{ gap: '6px' }}>
               <View className={'home-dot' + (isLocked ? ' ok' : '')} />
-              <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
+              <Text className='bold' style={{ color: '#fff', fontSize: '13px' }}>
                 {isLocked
                   ? (zh() ? '今日 5 人首发已锁定' : 'Starting 5 Locked')
-                  : (zh() ? `今日选阵进度 · ${pickedCount}/5` : `Today's Lineup · ${pickedCount}/5`)}
+                  : (zh() ? `今日选阵 · ${pickedCount}/5` : `Today's 5 · ${pickedCount}/5`)}
               </Text>
+              <Text className='dim small'>· {roomLabel}</Text>
             </View>
-            <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
-              {isLocked
-                ? (zh() ? `${roomLabel} · 查看真实比赛得分与好友 PK` : `${roomLabel} · View live scoring & PK`)
-                : (zh() ? `${roomLabel} · 薪资帽内选满 5 人参与赛日计分` : `${roomLabel} · Pick 5 under the salary cap`)}
-            </Text>
           </View>
           <View className={'btn sm ' + (isLocked ? 'secondary' : 'primary')}>
             <Text>{isLocked ? (zh() ? '看战况' : 'Scores') : (zh() ? '去选阵' : 'Pick 5')}</Text>
           </View>
         </View>
 
-        {/* League Scoring Leaders Strip */}
-        {topScorers.length > 0 && (
-          <View className='home-status-card card'>
-            <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-              <Text className='bold' style={{ color: '#fff', fontSize: '13px' }}>
-                {zh() ? '联盟得分领跑' : 'Scoring Leaders'}
-              </Text>
-              <Text className='blue small' onClick={() => Taro.redirectTo({ url: '/pages/standings/index' })}>
-                {zh() ? '完整榜单 ›' : 'All Stats ›'}
-              </Text>
-            </View>
-            <ScrollView scrollX className='home-leaders-scroll'>
-              <View className='row' style={{ gap: '8px' }}>
-                {topScorers.map((l: any) => (
-                  <View
-                    key={l.player?.id}
-                    className='home-leader-pill'
-                    onClick={() => l.player?.id && go(`/pages/player/index?id=${l.player.id}`)}
-                  >
-                    <Img src={headshotOf(l.player)} size={30} />
-                    <View>
-                      <Text className='bold' style={{ fontSize: '12px', color: '#fff', display: 'block' }}>{tableName(l.player)}</Text>
-                      <Text className='dim small num' style={{ display: 'block' }}>
-                        {teamName(l.team)} · <Text className='blue bold'>{l.value}</Text>{zh() ? '分' : ' PPG'}
-                      </Text>
-                    </View>
-                  </View>
-                ))}
+        {/* Single Compact Quick-Access Strip (Leaders + Injuries -> Stats tab) */}
+        {(topScorer || injCount > 0) && (
+          <View className='home-quick-row'>
+            {topScorer && (
+              <View className='home-quick-pill flex1' onClick={() => Taro.redirectTo({ url: '/pages/standings/index?tab=players' })}>
+                <Img src={headshotOf(topScorer.player)} size={22} />
+                <Text className='ell' style={{ fontSize: '12px', color: '#F1F5F9', flex: 1 }}>
+                  {tableName(topScorer.player)} <Text className='blue bold num'>{topScorer.value}</Text>{zh() ? '分' : ' PPG'}
+                </Text>
+                <Text className='dim small'>›</Text>
               </View>
-            </ScrollView>
-          </View>
-        )}
-
-        {/* Compact Injury Alert Bar -> Leagues Injuries */}
-        {injCount > 0 && (
-          <View
-            className='home-inj-bar card row'
-            style={{ justifyContent: 'space-between' }}
-            onClick={() => Taro.redirectTo({ url: '/pages/standings/index?tab=injuries' })}
-          >
-            <View className='row' style={{ gap: '8px' }}>
-              <View className='home-inj-dot' />
-              <Text className='small' style={{ color: '#F1F5F9', fontSize: '12px' }}>
-                {zh() ? `联盟伤病报告 · ${injCount} 名球员` : `Injury Report · ${injCount} players`}
-              </Text>
-            </View>
-            <Text className='blue small bold'>{zh() ? '查看 ›' : 'View ›'}</Text>
+            )}
+            {injCount > 0 && (
+              <View className='home-quick-pill inj' onClick={() => Taro.redirectTo({ url: '/pages/standings/index?tab=injuries' })}>
+                <View className='home-inj-dot' />
+                <Text style={{ fontSize: '12px', color: '#F1F5F9', whiteSpace: 'nowrap' }}>
+                  {zh() ? `伤病 ${injCount}` : `Injuries ${injCount}`}
+                </Text>
+                <Text className='dim small'>›</Text>
+              </View>
+            )}
           </View>
         )}
       </View>
