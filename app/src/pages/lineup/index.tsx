@@ -192,7 +192,7 @@ export default function Lineup() {
         <View className='lu-top-row'>
           <Text className='lu-title'>{zh() ? <>选择今晚的 <Text className='blue'>5 名球员</Text></> : <>Select <Text className='blue'>5 Players</Text></>}</Text>
           <View className='room-pill' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-            <Text className='room-pill-t'>🏀 {room.name}{room.code ? ` #${room.code}` : ''}</Text>
+            <Text className='room-pill-t'>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
           </View>
         </View>
         <Text className='dim small'>

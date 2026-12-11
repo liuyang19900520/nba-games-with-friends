@@ -1990,6 +1990,7 @@ async function run(argv = process.argv.slice(2)) {
               const contracts = sal ? JSON.stringify([{ season, salary: sal, team_abbr: teamAbbr || null }]) : null;
               const firstName = a.firstName ? String(a.firstName).trim() : null;
               const lastName = a.lastName ? String(a.lastName).trim() : null;
+              const stripped = name.replace(/\s+(Jr\.?|Sr\.?|II|III|IV|V)$/i, "").trim();
               await pool2.query(
                 `UPDATE public.players
                  SET name = $1,
@@ -1998,8 +1999,11 @@ async function run(argv = process.argv.slice(2)) {
                      salary = coalesce($2, salary),
                      contracts = coalesce($3::jsonb, contracts),
                      jersey = coalesce(jersey, $4)
-                 WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
-                [name, sal, contracts, a.jersey ? String(a.jersey) : null, firstName, lastName]
+                 WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') IN (
+                   regexp_replace(lower($1), '[^a-z0-9]', '', 'g'),
+                   regexp_replace(lower($7), '[^a-z0-9]', '', 'g')
+                 )`,
+                [name, sal, contracts, a.jersey ? String(a.jersey) : null, firstName, lastName, stripped]
               );
             }
           } catch (_) {
