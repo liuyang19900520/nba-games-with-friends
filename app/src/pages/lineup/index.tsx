@@ -1,7 +1,7 @@
 // Lineup — Step 1 of core gameplay: pick 5 players (C, F1, F2, G1, G2) under the daily salary cap,
 // lock lineup before tip-off, then jump to Matchups for live box-score scoring & friends PK.
 import { View, Text, Input, ScrollView, Image } from '@tarojs/components'
-import Taro, { useDidShow } from '@tarojs/taro'
+import Taro, { useDidShow, useShareAppMessage } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api, asset } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
@@ -13,7 +13,7 @@ import {
   Slot, LINEUP_SLOTS, loadLineup, saveLineup, loadCap, saveCap, loadRule, loadRoom, saveRoom, RoomState,
   calcPlayerScore, buildAutoLineup,
 } from '../../lib/scoring'
-import { loadAuthSession, startGoogleOAuth } from '../../lib/supabaseAuth'
+import { IS_WEAPP, loadAuthSession, promptSignIn } from '../../lib/supabaseAuth'
 import { Loader, Img } from '../../components/ui'
 import BottomNav from '../../components/BottomNav'
 import RoomSwitcherSheet from '../../components/RoomSwitcherSheet'
@@ -224,10 +224,12 @@ export default function Lineup() {
       setLocked(true)
       Taro.showModal({
         title: zh() ? '已本地锁阵' : 'Saved Locally',
-        content: zh() ? '登录 Google 账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in with Google to sync your lineup to rooms.',
-        confirmText: zh() ? 'Google 登录' : 'Sign in',
+        content: IS_WEAPP
+          ? (zh() ? '登录账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in to sync your lineup to rooms.')
+          : (zh() ? '登录 Google 账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in with Google to sync your lineup to rooms.'),
+        confirmText: zh() ? (IS_WEAPP ? '去登录' : 'Google 登录') : 'Sign in',
         cancelText: zh() ? '先看计分' : 'Later',
-      }).then((r) => { if (r.confirm) startGoogleOAuth() })
+      }).then((r) => { if (r.confirm) promptSignIn() })
       return
     }
     const ok = await syncToServer(slots, true)
@@ -248,6 +250,13 @@ export default function Lineup() {
       SLOTS.map((s) => `${s.base}: ${slots[s.key] ? `${fullName(slots[s.key])} (${money(slots[s.key].salary)})` : '—'}`).join('\n')
     Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制，可粘贴分享' : 'Copied to clipboard', icon: 'none' })).catch(() => {})
   }
+
+  useShareAppMessage(() => ({
+    title: room.id && room.code
+      ? (zh() ? `我在「${room.name}」选好了今日 NBA 5人阵容，来 PK！` : `I picked my NBA Daily 5 in "${room.name}", come PK!`)
+      : (zh() ? `我的今日 NBA 5人薪资帽阵容 (${picked.length}/5) · 来挑战` : `My NBA Daily 5 Lineup (${picked.length}/5)`),
+    path: room.id && room.code ? `/pages/matchups/index?invite=${encodeURIComponent(room.code)}` : '/pages/lineup/index',
+  }))
 
   return (
     <View className='page'>

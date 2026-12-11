@@ -11,8 +11,10 @@
   "scripts": {
     "build:h5": "taro build --type h5",
     "build:weapp": "taro build --type weapp",
+    "build:weapp:cloud": "TARO_APP_API_MODE=cloud taro build --type weapp",
     "dev:h5": "taro build --type h5 --watch",
     "dev:weapp": "taro build --type weapp --watch",
+    "dev:weapp:cloud": "TARO_APP_API_MODE=cloud taro build --type weapp --watch",
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test tests/*.cjs"
   },

@@ -43,3 +43,19 @@ page, body {
 .win { color: @blue; font-weight: 700; }
 .loss { color: @red; font-weight: 700; }
 
+/* Ensure H5 Taro.showModal light dialog keeps crisp dark heading text */
+.taro-modal__title { color: #0F172A !important; }
+
+/* Reset WeChat Mini Program native <Button openType="share"> defaults so it matches dark iOS UI */
+.weapp-share-btn {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  line-height: inherit;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+  &::after { border: none; }
+}

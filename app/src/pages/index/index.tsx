@@ -1,5 +1,5 @@
 import { View, Text } from '@tarojs/components'
-import Taro, { useDidShow, useRouter } from '@tarojs/taro'
+import Taro, { useDidShow, useRouter, useShareAppMessage } from '@tarojs/taro'
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
@@ -28,6 +28,11 @@ export default function Index() {
     setSaved(loadLineup())
     setRoom(loadRoom())
   })
+
+  useShareAppMessage(() => ({
+    title: zh() ? 'NBA 好友选阵 · 每日 5 人薪资帽实时对战' : 'NBA Daily 5 · Pick your lineup & PK friends',
+    path: '/pages/index/index',
+  }))
 
   const topScorer = leadersQ.data?.leaders?.[0] || null
   const injTeams: any[] = injQ.data?.teams || []

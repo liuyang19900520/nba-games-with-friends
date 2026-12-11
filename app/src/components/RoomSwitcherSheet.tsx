@@ -1,9 +1,9 @@
-import { View, Text, Input, ScrollView } from '@tarojs/components'
+import { View, Text, Input, ScrollView, Button } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useState } from 'react'
 import { api } from '../lib/api'
 import { getLang } from '../lib/i18n'
-import { AuthSession, startGoogleOAuth } from '../lib/supabaseAuth'
+import { AuthSession, IS_WEAPP, startGoogleOAuth } from '../lib/supabaseAuth'
 import { RoomState, loadCap } from '../lib/scoring'
 import './RoomSwitcherSheet.less'
 
@@ -90,14 +90,20 @@ export default function RoomSwitcherSheet({
               <Text className='dim small' style={{ display: 'block', margin: '6px 0 14px' }}>
                 {zh() ? '与好友共用同一套薪资帽和计分规则，按真实赛况自动排名' : 'Compete with friends using shared rules and live NBA box scores'}
               </Text>
-              <View className='row' style={{ gap: '8px' }}>
-                <View className='btn lg primary flex1' onClick={startGoogleOAuth}>
-                  {zh() ? 'Google 登录' : 'Sign in with Google'}
+              {IS_WEAPP ? (
+                <View className='btn lg primary' style={{ width: '100%' }} onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
+                  {zh() ? '前往「我的」邮箱登录 / 注册' : 'Sign in with Email'}
                 </View>
-                <View className='btn lg ghost' onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
-                  {zh() ? '邮箱登录' : 'Email'}
+              ) : (
+                <View className='row' style={{ gap: '8px' }}>
+                  <View className='btn lg primary flex1' onClick={startGoogleOAuth}>
+                    {zh() ? 'Google 登录' : 'Sign in with Google'}
+                  </View>
+                  <View className='btn lg ghost' onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
+                    {zh() ? '邮箱登录' : 'Email'}
+                  </View>
                 </View>
-              </View>
+              )}
             </View>
           ) : (
             <>
@@ -184,9 +190,15 @@ export default function RoomSwitcherSheet({
                 <View style={{ marginTop: '14px' }}>
                   <Text className='rs-sec-t'>{zh() ? `管理当前房间 · ${room.name}` : `Manage ${room.name}`}</Text>
                   <View className='rs-list'>
+                    {IS_WEAPP && room.code && (
+                      <Button openType='share' className='weapp-share-btn rs-act-row' style={{ width: '100%' }}>
+                        <Text className='rs-act-l'>{zh() ? `转发给微信好友 (#${room.code})` : `Share to WeChat (#${room.code})`}</Text>
+                        <Text className='blue small'>{zh() ? '转发 ›' : 'Share ›'}</Text>
+                      </Button>
+                    )}
                     {onCopyInvite && (
                       <View className='rs-act-row' onClick={() => { onCopyInvite(); onClose() }}>
-                        <Text className='rs-act-l'>{zh() ? `复制邀请链接 (#${room.code})` : `Copy Invite (#${room.code})`}</Text>
+                        <Text className='rs-act-l'>{zh() ? `复制邀请口令 (#${room.code})` : `Copy Invite (#${room.code})`}</Text>
                         <Text className='blue small'>{zh() ? '复制' : 'Copy'}</Text>
                       </View>
                     )}

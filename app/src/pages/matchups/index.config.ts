@@ -1,1 +1,1 @@
-export default definePageConfig({ navigationBarTitleText: 'Matchups' })
+export default definePageConfig({ navigationBarTitleText: '对战', enableShareAppMessage: true })

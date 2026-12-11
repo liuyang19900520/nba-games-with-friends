@@ -1,1 +1,1 @@
-export default definePageConfig({ navigationBarTitleText: '阵容' })
+export default definePageConfig({ navigationBarTitleText: '选阵', enableShareAppMessage: true })

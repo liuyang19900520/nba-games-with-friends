@@ -1,1 +1,1 @@
-export default definePageConfig({ navigationBarTitleText: '赛程', enablePullDownRefresh: false })
+export default definePageConfig({ navigationBarTitleText: '赛程', enablePullDownRefresh: false, enableShareAppMessage: true })

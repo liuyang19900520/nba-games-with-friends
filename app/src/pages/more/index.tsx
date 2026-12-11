@@ -5,7 +5,7 @@ import { api } from '../../lib/api'
 import { t, setLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
-  AuthSession, loadAuthSession, startGoogleOAuth,
+  AuthSession, IS_WEAPP, loadAuthSession, startGoogleOAuth,
   consumeGoogleOAuthCallback, signInWithEmail, signUpWithEmail, signOutAuth, isSuperAdmin,
 } from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
@@ -21,6 +21,14 @@ function readProfile() {
   }
 }
 
+function safeTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+  } catch (_) {
+    return 'Asia/Shanghai'
+  }
+}
+
 export default function Profile() {
   const lang = useTabPage('more')
   const zh = lang === 'zh'
@@ -28,7 +36,7 @@ export default function Profile() {
   const [editing, setEditing] = useState(false)
   const [nameDraft, setNameDraft] = useState(profile.nickname)
   const [auth, setAuth] = useState<AuthSession | null>(() => loadAuthSession())
-  const [emailOpen, setEmailOpen] = useState(false)
+  const [emailOpen, setEmailOpen] = useState(IS_WEAPP)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
@@ -161,7 +169,7 @@ export default function Profile() {
     }
   }
 
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
+  const tz = safeTimeZone()
   const rawNick = auth?.user?.name || profile.nickname
   const displayName = !zh && rawNick === 'NBA 球迷' ? 'NBA Fan' : rawNick
   const friendsList: any[] = friendsData?.friends || []
@@ -231,7 +239,7 @@ export default function Profile() {
             <Text className='dim small' style={{ flex: 1, marginRight: '8px' }}>
               {zh ? '登录后查看你的好友码、好友列表并邀约房间 PK' : 'Sign in to view your friend code, friends list & room PK'}
             </Text>
-            <View className='btn sm primary' onClick={startGoogleOAuth}>
+            <View className='btn sm primary' onClick={() => (IS_WEAPP ? setEmailOpen(true) : startGoogleOAuth())}>
               <Text>{zh ? '去登录' : 'Sign in'}</Text>
             </View>
           </View>
@@ -316,17 +324,24 @@ export default function Profile() {
         )}
       </View>
 
-      {/* Account Binding (Supabase Google OAuth + Email + WeChat MP + iOS Sign in with Apple) */}
+      {/* Account Binding (H5: Google + Email; WeChat Mini Program: Email primary + WeChat login placeholder) */}
       <View className='pr-section card'>
         <Text className='pr-sec-t'>{zh ? '账号与登录绑定' : 'Account & Sign-in'}</Text>
-        <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
-          <Text className='pr-row-l'>Google (Supabase Auth)</Text>
-          {auth ? (
-            <Text className='orange small'>{zh ? '已登录 · 点击退出' : 'Signed in · Sign out'}</Text>
-          ) : (
-            <View className='btn sm primary'><Text>{zh ? 'Google 注册 / 登录' : 'Sign in with Google'}</Text></View>
-          )}
-        </View>
+        {!IS_WEAPP ? (
+          <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
+            <Text className='pr-row-l'>Google (Supabase Auth)</Text>
+            {auth ? (
+              <Text className='orange small'>{zh ? '已登录 · 点击退出' : 'Signed in · Sign out'}</Text>
+            ) : (
+              <View className='btn sm primary'><Text>{zh ? 'Google 注册 / 登录' : 'Sign in with Google'}</Text></View>
+            )}
+          </View>
+        ) : auth ? (
+          <View className='pr-row' onClick={handleSignOut}>
+            <Text className='pr-row-l'>{auth.user.email || (zh ? '已登录账号' : 'Signed-in Account')}</Text>
+            <Text className='orange small'>{zh ? '点击退出登录' : 'Sign out'}</Text>
+          </View>
+        ) : null}
         {!auth && (
           <View style={{ padding: '8px 0' }}>
             <View className='pr-row' style={{ borderBottom: 'none', padding: '4px 0' }} onClick={() => setEmailOpen(!emailOpen)}>
@@ -361,7 +376,9 @@ export default function Profile() {
           </View>
         )}
         <Text className='dim small' style={{ display: 'block', paddingTop: '6px' }}>
-          {zh ? '后续版本将在微信小程序与 iOS 端支持微信 / Apple ID 登录' : 'WeChat & Sign in with Apple will be enabled on Mini Program & iOS'}
+          {IS_WEAPP
+            ? (zh ? '小程序端支持与网页端同一邮箱账号互通；配置微信 AppID/AppSecret 后可开启微信一键登录' : 'Uses the same email account as Web; WeChat one-tap login activates once AppID/Secret are configured')
+            : (zh ? '后续版本将在微信小程序与 iOS 端支持微信 / Apple ID 登录' : 'WeChat & Sign in with Apple will be enabled on Mini Program & iOS')}
         </Text>
       </View>
 

@@ -14,8 +14,18 @@ module.exports = defineConfig({
     'process.env.TARO_APP_SUPABASE_ANON_KEY': JSON.stringify(process.env.TARO_APP_SUPABASE_ANON_KEY || ''),
   },
   plugins: [],
-  // H5 only: serve mock fixtures + own images (/mock, /img). Not copied into the mini program (2MB limit).
-  copy: { patterns: process.env.TARO_ENV === 'h5' ? [{ from: 'static/', to: 'dist/h5/' }] : [], options: {} },
+  // H5: full static/. weapp: bundle only court.png (296KB) + 30 team logos (420KB) so main package stays < 2MB; player headshots load remotely.
+  copy: {
+    patterns: process.env.TARO_ENV === 'h5'
+      ? [{ from: 'static/', to: 'dist/h5/' }]
+      : process.env.TARO_ENV === 'weapp'
+        ? [
+            { from: 'static/img/court.png', to: 'dist/weapp/img/court.png' },
+            { from: 'static/img/teams/', to: 'dist/weapp/img/teams/' },
+          ]
+        : [],
+    options: {},
+  },
   // TARO_APP_* env vars are injected automatically (see .env files)
   mini: {
     postcss: { pxtransform: { enable: true, config: {} }, cssModules: { enable: false } },

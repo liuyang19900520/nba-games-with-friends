@@ -1,9 +1,16 @@
 import { PropsWithChildren, useEffect } from 'react'
-import Taro from '@tarojs/taro'
+import Taro, { useLaunch } from '@tarojs/taro'
 import { consumeGoogleOAuthCallback } from './lib/supabaseAuth'
 import './app.less'
 
 function App({ children }: PropsWithChildren<any>) {
+  useLaunch((options) => {
+    const inv = options?.query?.invite
+    if (inv) {
+      try { Taro.setStorageSync('pending:invite:v1', String(inv).trim()) } catch (_) {}
+    }
+  })
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search)

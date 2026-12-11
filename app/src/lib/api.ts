@@ -13,7 +13,15 @@ const mem = new Map<string, { t: number; v: any }>()
 let cloudInited = false
 /** where /mock and /img live: same origin for H5, the deployed H5 site for the mini program */
 export const STATIC_BASE = (process.env.TARO_APP_STATIC_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
-export const asset = (u?: string | null) => (u && u.startsWith('/') ? STATIC_BASE + u : u || '')
+export const asset = (u?: string | null) => {
+  if (!u) return ''
+  if (!u.startsWith('/')) return u
+  // In weapp, court.png and /img/teams/* are bundled directly inside dist/weapp/img/ for instant offline load
+  if (process.env.TARO_ENV === 'weapp' && (u === '/img/court.png' || u.startsWith('/img/teams/'))) {
+    return u
+  }
+  return STATIC_BASE + u
+}
 export const IS_MOCK = MODE === 'mock'
 /** same rule as nba-web/scripts/export-snapshot.ts */
 export function snapshotPath(path: string) {
@@ -29,6 +37,13 @@ function URLSearchParamsLite(qs: string): any {
 
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg) } }
 
+function ensureCloudInit() {
+  if (!cloudInited) {
+    wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined })
+    cloudInited = true
+  }
+}
+
 async function transport(path: string, fresh = false): Promise<any> {
   if (MODE === 'mock') {
     const r = await Taro.request({ url: `${STATIC_BASE}/mock/${snapshotPath(path)}`, method: 'GET', timeout: 15000 })
@@ -36,8 +51,11 @@ async function transport(path: string, fresh = false): Promise<any> {
     return r.data
   }
   if (MODE === 'cloud' && process.env.TARO_ENV === 'weapp') {
-    if (!cloudInited) { wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined }); cloudInited = true }
-    const r: any = await wx.cloud.callFunction({ name: 'api', data: { path } })
+    ensureCloudInit()
+    const r: any = await wx.cloud.callFunction({
+      name: 'api',
+      data: { target: 'api', method: 'GET', path, headers: fresh ? { 'cache-control': 'no-cache' } : undefined },
+    })
     const res = r.result || {}
     if (res.status && res.status >= 400) throw new ApiError(res.status, res.body?.error?.message || 'error')
     return res.body ?? res
@@ -52,12 +70,26 @@ async function transport(path: string, fresh = false): Promise<any> {
   return r.data
 }
 
-/** Authenticated request (no local cache). */
+/** Authenticated request (no local cache). Supports both direct HTTPS and WeChat Cloud Function proxy. */
 export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: any): Promise<T> {
   const session = loadAuthSession()
   const header: Record<string, string> = { 'content-type': 'application/json' }
   if (method === 'GET') header['cache-control'] = 'no-cache'
   if (session?.access_token) header.Authorization = `Bearer ${session.access_token}`
+
+  if (MODE === 'cloud' && process.env.TARO_ENV === 'weapp') {
+    ensureCloudInit()
+    const r: any = await wx.cloud.callFunction({
+      name: 'api',
+      data: { target: 'api', method, path, headers: header, body: data },
+    })
+    const res = r.result || {}
+    if (res.status && res.status >= 400) {
+      throw new ApiError(res.status, res.body?.error?.message || `HTTP ${res.status}`)
+    }
+    return (res.body ?? res) as T
+  }
+
   const r = await Taro.request({
     url: BASE + path,
     method,

@@ -3,7 +3,7 @@
 //  - Friends Room PK: real room leaderboard + 5v5 slot-by-slot head-to-head comparison
 //  - Rules Tab: switch presets or tweak weights (persisted to room when owner)
 import { View, Text, ScrollView } from '@tarojs/components'
-import Taro, { useDidShow } from '@tarojs/taro'
+import Taro, { useDidShow, useShareAppMessage } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang } from '../../lib/i18n'
@@ -12,7 +12,7 @@ import { addDays, etToday, money } from '../../lib/fmt'
 import { headshotOf } from '../../lib/teams'
 import { fullName, tableName } from '../../lib/names'
 import { FantasyRules, normalizeRules } from '../../lib/fantasy'
-import { loadAuthSession, startGoogleOAuth } from '../../lib/supabaseAuth'
+import { IS_WEAPP, loadAuthSession, promptSignIn } from '../../lib/supabaseAuth'
 import {
   LINEUP_SLOTS, RULE_PRESETS,
   loadLineup, loadCap, loadRule, saveRule, loadRoom, saveRoom, RoomState,
@@ -269,11 +269,24 @@ export default function Matchups() {
     if (!room.code) return
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://nba-v2.vercel.app'
     const link = `${origin}/#/pages/matchups/index?invite=${room.code}`
-    const txt = zh()
-      ? `来「${room.name}」和我比拼今日 NBA 5人阵容！房间口令：#${room.code}\n${link}`
-      : `Join my NBA room #${room.code}: ${link}`
-    Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制邀请口令与链接' : 'Invite copied', icon: 'none' })).catch(() => {})
+    const txt = IS_WEAPP
+      ? (zh() ? `来「${room.name}」和我比拼今日 NBA 5人阵容！房间口令：#${room.code}` : `Join my NBA room #${room.code}`)
+      : (zh() ? `来「${room.name}」和我比拼今日 NBA 5人阵容！房间口令：#${room.code}\n${link}` : `Join my NBA room #${room.code}: ${link}`)
+    Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? (IS_WEAPP ? '已复制房间口令' : '已复制邀请口令与链接') : 'Invite copied', icon: 'none' })).catch(() => {})
   }
+
+  useShareAppMessage(() => {
+    if (room.id && room.code) {
+      return {
+        title: zh() ? `来「${room.name}」和我 PK 今日 NBA 5人阵容！` : `Join my NBA room "${room.name}"!`,
+        path: `/pages/matchups/index?invite=${encodeURIComponent(room.code)}`,
+      }
+    }
+    return {
+      title: zh() ? 'NBA 好友选阵 · 赛日 5人实时计分 PK' : 'NBA Daily 5 · Live Box Score Matchups',
+      path: '/pages/matchups/index',
+    }
+  })
 
   const handleRoomReady = async (g: any) => {
     const nextRoom: RoomState = {
@@ -382,8 +395,8 @@ export default function Matchups() {
                 {zh() ? '去选 5 名球员 ›' : 'Pick Lineup ›'}
               </View>
               {!auth && (
-                <View className='btn sm ghost' onClick={startGoogleOAuth}>
-                  {zh() ? 'Google 登录' : 'Sign in'}
+                <View className='btn sm ghost' onClick={promptSignIn}>
+                  {zh() ? (IS_WEAPP ? '去登录' : 'Google 登录') : 'Sign in'}
                 </View>
               )}
             </View>
@@ -702,8 +715,8 @@ export default function Matchups() {
                 <Text className='bold' style={{ color: '#fff', fontSize: '14px', display: 'block' }}>
                   {zh() ? '登录后查看个人历史战绩与得分记录' : 'Sign in to view your private game history'}
                 </Text>
-                <View className='btn sm primary' style={{ marginTop: '10px', display: 'inline-block' }} onClick={startGoogleOAuth}>
-                  {zh() ? 'Google 登录' : 'Sign in'}
+                <View className='btn sm primary' style={{ marginTop: '10px', display: 'inline-block' }} onClick={promptSignIn}>
+                  {zh() ? (IS_WEAPP ? '去登录' : 'Google 登录') : 'Sign in'}
                 </View>
               </View>
             ) : (

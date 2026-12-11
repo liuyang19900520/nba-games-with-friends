@@ -1,9 +1,9 @@
-import { View, Text, Input, ScrollView } from '@tarojs/components'
+import { View, Text, Input, ScrollView, Button } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useState } from 'react'
 import { api } from '../lib/api'
 import { getLang } from '../lib/i18n'
-import { AuthSession, startGoogleOAuth } from '../lib/supabaseAuth'
+import { AuthSession, IS_WEAPP, startGoogleOAuth } from '../lib/supabaseAuth'
 import { RoomState } from '../lib/scoring'
 import './RoomSwitcherSheet.less'
 
@@ -84,30 +84,43 @@ export default function FriendsSheet({
               <Text className='dim small' style={{ display: 'block', margin: '6px 0 14px' }}>
                 {zh() ? '获取你的专属好友码，互加好友后一键拉进房间对战' : 'Share your friend code and invite friends straight into rooms'}
               </Text>
-              <View className='row' style={{ gap: '8px' }}>
-                <View className='btn lg primary flex1' onClick={startGoogleOAuth}>
-                  {zh() ? 'Google 登录' : 'Sign in with Google'}
+              {IS_WEAPP ? (
+                <View className='btn lg primary' style={{ width: '100%' }} onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
+                  {zh() ? '前往「我的」邮箱登录 / 注册' : 'Sign in with Email'}
                 </View>
-                <View className='btn lg ghost' onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
-                  {zh() ? '邮箱登录' : 'Email'}
+              ) : (
+                <View className='row' style={{ gap: '8px' }}>
+                  <View className='btn lg primary flex1' onClick={startGoogleOAuth}>
+                    {zh() ? 'Google 登录' : 'Sign in with Google'}
+                  </View>
+                  <View className='btn lg ghost' onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
+                    {zh() ? '邮箱登录' : 'Email'}
+                  </View>
                 </View>
-              </View>
+              )}
             </View>
           ) : (
             <>
               {/* Quick Room Invite Link if in a room */}
-              {room.id && room.code && onCopyInvite && (
+              {room.id && room.code && (onCopyInvite || IS_WEAPP) && (
                 <View className='rs-form-card' style={{ marginBottom: '12px' }}>
-                  <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                     <View className='flex1'>
                       <Text className='bold' style={{ color: '#fff', fontSize: '13px', display: 'block' }}>
                         {zh() ? `邀请好友加入「${room.name}」` : `Invite to ${room.name}`}
                       </Text>
                       <Text className='dim small num'>#{room.code}</Text>
                     </View>
-                    <View className='btn sm primary' onClick={onCopyInvite}>
-                      <Text>{zh() ? '复制链接' : 'Copy Link'}</Text>
-                    </View>
+                    {IS_WEAPP && (
+                      <Button openType='share' className='weapp-share-btn btn sm primary'>
+                        {zh() ? '转发微信好友' : 'Share'}
+                      </Button>
+                    )}
+                    {onCopyInvite && (
+                      <View className={'btn sm ' + (IS_WEAPP ? 'ghost' : 'primary')} onClick={onCopyInvite}>
+                        <Text>{zh() ? (IS_WEAPP ? '复制口令' : '复制链接') : 'Copy'}</Text>
+                      </View>
+                    )}
                   </View>
                 </View>
               )}
