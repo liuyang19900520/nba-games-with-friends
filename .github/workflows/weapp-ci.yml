@@ -1,0 +1,73 @@
+name: WeChat Mini Program CI (miniprogram-ci)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'WeChat CI action (upload = 体验版上传, preview = 生成预览二维码, cloud = 上传云函数 api)'
+        required: true
+        default: 'upload'
+        type: choice
+        options:
+          - upload
+          - preview
+          - cloud
+      api_mode:
+        description: 'API transport mode (cloud = 免ICP域名云函数代理, request = 直连HTTPS)'
+        required: true
+        default: 'cloud'
+        type: choice
+        options:
+          - cloud
+          - request
+      version:
+        description: 'Version number for upload (optional, defaults to timestamp)'
+        required: false
+        default: ''
+        type: string
+      desc:
+        description: 'Release / preview description'
+        required: false
+        default: 'Automated miniprogram-ci build'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  weapp-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: Build WeChat Mini Program
+        env:
+          TARO_APP_API_MODE: ${{ inputs.api_mode }}
+          TARO_APP_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
+        run: npm run build:weapp
+      - name: Install miniprogram-ci
+        run: npm install --no-save miniprogram-ci
+      - name: Run WeChat miniprogram-ci (${{ inputs.action }})
+        env:
+          WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
+          WECHAT_PRIVATE_KEY: ${{ secrets.WECHAT_PRIVATE_KEY }}
+          WECHAT_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
+          WECHAT_VERSION: ${{ inputs.version }}
+          WECHAT_DESC: ${{ inputs.desc }}
+          WECHAT_QR_OUTPUT: weapp-preview-qr.jpg
+        run: node scripts/weapp-ci.mjs ${{ inputs.action }}
+      - name: Upload Preview QR Artifact
+        if: ${{ inputs.action == 'preview' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weapp-preview-qr
+          path: app/weapp-preview-qr.jpg
+          retention-days: 3
