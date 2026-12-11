@@ -1,7 +1,7 @@
 // Lineup — Step 1 of core gameplay: pick 5 players (C, F1, F2, G1, G2) under the daily salary cap,
 // lock lineup before tip-off, then jump to Matchups for live box-score scoring & friends PK.
 import { View, Text, Input, ScrollView, Image } from '@tarojs/components'
-import Taro from '@tarojs/taro'
+import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api, asset } from '../../lib/api'
 import { t, getLang } from '../../lib/i18n'
@@ -31,7 +31,7 @@ const slim = (p: any) => ({
 export default function Lineup() {
   useTabPage('lineup')
   const initSaved = useMemo(() => loadLineup(), [])
-  const auth = useMemo(() => loadAuthSession(), [])
+  const [auth, setAuth] = useState(() => loadAuthSession())
   const [slots, setSlots] = useState<Partial<Record<Slot, any>>>(initSaved.slots || {})
   const [locked, setLocked] = useState<boolean>(!!initSaved.locked)
   const [cap, setCap] = useState<number>(() => loadCap())
@@ -39,6 +39,12 @@ export default function Lineup() {
   const [saving, setSaving] = useState(false)
   const [open, setOpen] = useState<Slot | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
+
+  useDidShow(() => {
+    const nextAuth = loadAuthSession()
+    setAuth((prev) => (prev?.access_token === nextAuth?.access_token ? prev : nextAuth))
+    setRoom(loadRoom())
+  })
 
   const rule = useMemo(() => loadRule(), [])
   const allPlayersQ = useFetch(() => api.allPlayers(), [])
@@ -204,30 +210,34 @@ export default function Lineup() {
       <View className='cap-card card'>
         <View className='cap-row'>
           <View className='row' style={{ gap: '6px' }}>
-            <Text className='dim small'>{zh() ? '薪资帽 (Salary Cap)' : 'Salary Cap'}</Text>
+            <Text className='dim small'>{zh() ? '薪资帽' : 'Salary Cap'}</Text>
             <View className={'cap-badge' + (overCap ? ' over' : picked.length === 5 ? ' ok' : '')}>
               <Text>{overCap ? (zh() ? '超帽' : 'OVER') : picked.length === 5 ? (zh() ? '合规' : 'VALID') : `${picked.length}/5`}</Text>
             </View>
           </View>
           <View className='row' style={{ gap: '6px' }}>
-            <View className='cap-step' onClick={() => { setCap((c) => Math.max(130_000_000, c - 10_000_000)); setLocked(false) }}>-</View>
-            <Text className='cap-nums'>
+            {!room.id && (
+              <View className='cap-step' onClick={() => { setCap((c) => Math.max(130_000_000, c - 10_000_000)); setLocked(false) }}>-</View>
+            )}
+            <Text className='cap-nums num'>
               <Text className={overCap ? 'err' : 'bold'}>{spent ? money(spent) : '$0'}</Text>
               <Text className='dim'> / {money(cap)}</Text>
             </Text>
-            <View className='cap-step' onClick={() => { setCap((c) => Math.min(240_000_000, c + 10_000_000)); setLocked(false) }}>+</View>
+            {!room.id && (
+              <View className='cap-step' onClick={() => { setCap((c) => Math.min(240_000_000, c + 10_000_000)); setLocked(false) }}>+</View>
+            )}
           </View>
         </View>
         <View className='cap-track'>
           <View className={'cap-fill' + (overCap ? ' over' : '')} style={{ width: `${pctUsed}%` }} />
         </View>
-        <View className='cap-row' style={{ marginTop: '6px' }}>
-          <Text className='dim small'>
+        <View className='cap-row' style={{ marginTop: '8px' }}>
+          <Text className='dim small num'>
             {zh() ? '剩余空间: ' : 'Remaining: '}
             <Text className={overCap ? 'err' : 'orange'}>{overCap ? `-${money(Math.abs(remain))}` : money(remain)}</Text>
           </Text>
-          <Text className='dim small'>
-            {zh() ? '场均预估分: ' : 'Avg Est: '}
+          <Text className='dim small num'>
+            {zh() ? '场均预估: ' : 'Avg Est: '}
             <Text className='blue bold'>{picked.length ? `${estTotalScore.toFixed(1)} 分` : '—'}</Text>
           </Text>
         </View>
@@ -250,31 +260,36 @@ export default function Lineup() {
             }}>
               <View className={'slot-c' + (p ? ' filled' : '')}>
                 {p ? <Img src={headshotOf(p)} size={44} /> : <Text className='slot-plus'>+</Text>}
-                {p?.salary ? <Text className='slot-sal'>{`$${(Number(p.salary) / 1e6).toFixed(1)}M`}</Text> : null}
+                {p?.salary ? <Text className='slot-sal num'>{`$${(Number(p.salary) / 1e6).toFixed(1)}M`}</Text> : null}
               </View>
               <Text className='slot-l'>{tipLocked ? '🔒 ' : ''}{p ? tableName(p) : s.base}</Text>
             </View>
           )
         })}
       </View>
-      {/* Action Bar */}
+
+      {/* Action Bar — Clear Primary CTA + Secondary Utilities */}
       <View className='lu-actions'>
         {!locked ? (
           <>
-            <View className='btn sm ai-btn' onClick={() => setAiOpen(true)}>✨ {zh() ? 'AI 选阵' : 'AI Pick'}</View>
-            <View className='btn sm ghost' onClick={handleAutoFill}>{zh() ? '⚡ 凑满' : '⚡ Auto'}</View>
-            <View className={'btn sm primary flex1' + (picked.length === 5 && !overCap ? '' : ' disabled')} onClick={handleLock}>
+            <View className={'btn lg primary lu-primary-cta' + (picked.length === 5 && !overCap ? '' : ' disabled')} onClick={handleLock}>
               {saving ? (zh() ? '保存中...' : 'Saving...') : (zh() ? `✓ 锁阵 (${picked.length}/5)` : `✓ Lock (${picked.length}/5)`)}
             </View>
-            <View className='btn sm ghost' onClick={() => { setSlots({}); setLocked(false) }}>{zh() ? '清空' : 'Clear'}</View>
+            <View className='lu-sub-actions'>
+              <View className='btn sm secondary flex1' onClick={handleAutoFill}>{zh() ? '⚡ 凑满' : '⚡ Auto'}</View>
+              <View className='btn sm ai-btn flex1' onClick={() => setAiOpen(true)}>✨ {zh() ? 'AI 选阵' : 'AI Pick'}</View>
+              <View className='btn sm ghost' onClick={() => { setSlots({}); setLocked(false) }}>{zh() ? '清空' : 'Clear'}</View>
+            </View>
           </>
         ) : (
           <>
-            <View className='btn sm ghost' onClick={handleUnlock}>{saving ? '...' : (zh() ? '解锁修改' : 'Unlock')}</View>
-            <View className='btn sm primary flex1' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-              {zh() ? '⚡ 查看今日计分 & 好友 PK ›' : '⚡ View Scoring & Friends PK ›'}
+            <View className='btn lg primary lu-primary-cta' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
+              {zh() ? '查看今日计分 & 好友 PK ›' : 'View Scoring & Friends PK ›'}
             </View>
-            <View className='btn sm ghost' onClick={share}>{zh() ? '分享' : 'Share'}</View>
+            <View className='lu-sub-actions'>
+              <View className='btn sm ghost flex1' onClick={handleUnlock}>{saving ? '...' : (zh() ? '解锁修改' : 'Unlock')}</View>
+              <View className='btn sm secondary flex1' onClick={share}>{zh() ? '复制分享' : 'Share'}</View>
+            </View>
           </>
         )}
       </View>

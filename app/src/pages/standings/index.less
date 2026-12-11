@@ -1,30 +1,35 @@
 @import '../../theme.less';
 .small { font-size: 11px; }
-.grp { margin: 0 10px 12px; }
-.grp-t { display: block; font-size: 13px; font-weight: 700; color: #fff; padding: 6px 4px 6px 8px; border-left: 3px solid @orange; margin-bottom: 6px; }
-.note { font-size: 10px; padding: 6px 4px; }
-.chips { white-space: nowrap; padding: 2px 12px 8px; box-sizing: border-box; width: 100%; }
-.chip { display: inline-flex; align-items: center; padding: 5px 12px; margin-right: 6px; border-radius: 14px; font-size: 12px; color: @dim; border: 1px solid @card-border; background: @card; }
-.chip.on { color: @dark; background: @blue; border-color: @blue; font-weight: 700; }
+.grp { margin: 0 14px 12px; }
+.grp-t { display: block; font-size: 13px; font-weight: 700; color: #fff; padding: 6px 2px; margin-bottom: 4px; }
+.note { font-size: 11px; padding: 8px 4px; }
+.chips { white-space: nowrap; padding: 4px 14px 10px; box-sizing: border-box; width: 100%; }
+.chip {
+  display: inline-flex; align-items: center; min-height: 34px; padding: 0 13px; margin-right: 6px;
+  border-radius: @r-pill; font-size: 12px; font-weight: 600; color: @dim;
+  border: 1px solid @card-border; background: @elevated;
+}
+.chip.on { color: #06101B; background: @blue; border-color: transparent; font-weight: 700; }
 
-/* Level 1: Sleek Neon-Underline Tab Header */
-.lg-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px 0; border-bottom: 1px solid @line; background: rgba(13,18,29,.65); }
+/* Level 1: Clean Tab Header */
+.lg-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0; border-bottom: 1px solid @line; background: @dark; }
 .lg-tabs { display: flex; align-items: center; gap: 22px; }
-.lg-tab { position: relative; padding: 10px 2px 12px; }
+.lg-tab { position: relative; min-height: 44px; display: inline-flex; align-items: center; padding: 0 2px; }
 .lg-tab-t { font-size: 16px; font-weight: 600; color: @dim; }
-.lg-tab.on .lg-tab-t { color: #fff; font-weight: 800; }
-.lg-tab-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 3px; background: linear-gradient(90deg, @blue, #38BDF8); box-shadow: 0 0 10px rgba(110,226,245,.75); }
-.lg-season { padding: 3px 9px; border-radius: 10px; background: rgba(29,39,61,.7); border: 1px solid @card-border; font-size: 10px; color: @dim; font-weight: 600; }
+.lg-tab.on .lg-tab-t { color: #fff; font-weight: 700; }
+.lg-tab-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; border-radius: 2px; background: @blue; }
+.lg-season { padding: 4px 10px; border-radius: @r-pill; background: @elevated; border: 1px solid @card-border; font-size: 11px; color: @dim; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* Level 2: Unified Glassmorphic Sub-Filter Track */
-.lg-subwrap { padding: 10px 12px 6px; }
-.lg-subtrack { display: flex; align-items: center; background: rgba(13,18,29,.85); border: 1px solid rgba(110,226,245,.18); border-radius: 12px; padding: 3px; gap: 4px; }
-.lg-subpill { flex: 1; text-align: center; padding: 7px 4px; border-radius: 9px; font-size: 12px; font-weight: 600; color: @dim; transition: all .2s ease; }
-.lg-subpill.on { background: linear-gradient(90deg, @blue, #38BDF8); color: @dark; font-weight: 800; box-shadow: 0 2px 10px rgba(110,226,245,.35); }
+/* Level 2: Clean iOS Segmented Filter Track */
+.lg-subwrap { padding: 10px 14px 6px; }
+.lg-subtrack { display: flex; align-items: center; background: @surface; border: 1px solid @card-border; border-radius: 10px; padding: 3px; gap: 3px; }
+.lg-subpill { flex: 1; min-height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 8px; font-size: 12px; font-weight: 600; color: @dim; transition: background 0.15s ease, color 0.15s ease; }
+.lg-subpill.on { background: @elevated; color: #fff; font-weight: 700; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 
-.team-context { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px 8px; }
-.teams-link { padding: 3px 10px; border-radius: 12px; background: rgba(110,226,245,.1); border: 1px solid rgba(110,226,245,.25); color: @blue; font-size: 11px; font-weight: 600; }
+.team-context { display: flex; align-items: center; justify-content: space-between; padding: 4px 14px 8px; }
+.teams-link { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: @r-pill; background: @elevated; border: 1px solid @card-border; color: @blue; font-size: 12px; font-weight: 600; }
 
 @import '../leaders/index.less';
 .league-players { padding-bottom: 0; }
-.league-players .lead-body { height: calc(100vh - 46px - 96px - 44px); }
+.league-players .lead-body { height: calc(100vh - 48px - 68px - 44px); }
+

@@ -1,10 +1,27 @@
-// v1 (legacy-v1) design tokens: tailwind.config.js brand-* colors
-@dark: #0D121D;
-@blue: #6EE2F5;
+// Design System Tokens — iOS Dark Mode HIG + WeChat Mini Program compliant
+// 3-tier surface elevation (Canvas -> Surface -> Elevated) + neutral hairline borders
+@dark: #090D16;
+@surface: #131A26;
+@elevated: #1C2638;
+@card: #131A26;
+@card-border: rgba(255, 255, 255, 0.08);
+@hairline: rgba(255, 255, 255, 0.07);
+@line: rgba(255, 255, 255, 0.07);
+
+// Typography & contrast (WCAG AA compliant on @dark and @surface)
+@text: #F1F5F9;
+@dim: #94A3B8;
+@muted: #64748B;
+
+// Semantic sports accents (desaturated slightly for OLED Dark Mode legibility)
+@blue: #56D4F0;
 @orange: #F5A623;
-@card: rgba(29, 39, 61, 0.5);
-@card-border: rgba(110, 226, 245, 0.2);
-@text: #E0EFFF;
-@dim: #7A8B99;
-@line: rgba(110, 226, 245, 0.08);
-@red: #FF4D4F;
+@green: #34D399;
+@red: #F87171;
+
+// Radius scale
+@r-sm: 8px;
+@r-md: 12px;
+@r-lg: 16px;
+@r-pill: 999px;
+

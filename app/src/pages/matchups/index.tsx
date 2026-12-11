@@ -380,11 +380,11 @@ export default function Matchups() {
           <View className='flex1' style={{ minWidth: 0 }}>
             <Text className='h-title'>{zh() ? '赛日计分与好友对战' : 'Matchups & Scoring'}</Text>
             <View className='mu-meta-row'>
-              <Text className='dim small'>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
+              <Text className='dim small'>{!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
               <View className='mu-date-nav'>
-                <Text className='blue small' onClick={() => setGameDate(addDays(gameDate, -1))}>‹</Text>
+                <View className='mu-date-btn' onClick={() => setGameDate(addDays(gameDate, -1))}><Text>‹</Text></View>
                 <Text className='small mu-date-txt'>{gameDate}</Text>
-                <Text className='blue small' onClick={() => setGameDate(addDays(gameDate, 1))}>›</Text>
+                <View className='mu-date-btn' onClick={() => setGameDate(addDays(gameDate, 1))}><Text>›</Text></View>
               </View>
               {hasLiveGames && <Text className='live-t' style={{ fontSize: '11px', whiteSpace: 'nowrap' }}>● LIVE</Text>}
             </View>
@@ -393,7 +393,7 @@ export default function Matchups() {
             {loading ? (zh() ? '刷新中...' : '...') : (zh() ? '↻ 刷新赛况' : '↻ Refresh')}
           </View>
         </View>
-        <View style={{ marginTop: '8px' }}>
+        <View className='mu-seg'>
           <Seg
             items={[
               ['my5', zh() ? '我的计分' : 'My 5'],
@@ -587,7 +587,7 @@ export default function Matchups() {
                       value={friendCodeInput}
                       onInput={(e) => setFriendCodeInput(e.detail.value)}
                     />
-                    <View className='btn sm primary' onClick={handleRequestFriend}>{zh() ? '加好友' : 'Add'}</View>
+                    <View className='btn sm secondary' onClick={handleRequestFriend}>{zh() ? '加好友' : 'Add'}</View>
                   </View>
 
                   {friendsErr ? (
@@ -622,10 +622,10 @@ export default function Matchups() {
                       {(friendsData.friends || []).map((fr: any) => {
                         const inCurRoom = (matchupData?.members || []).some((m: any) => m.user_id === fr.user_id)
                         return (
-                          <View key={fr.friendship_id} className='row' style={{ justifyContent: 'space-between', padding: '4px 2px' }}>
-                            <Text style={{ color: '#e2e8f0', fontSize: '12px' }}>🤝 {fr.nickname} <Text className='dim small'>({fr.friend_code})</Text></Text>
+                          <View key={fr.friendship_id} className='row' style={{ justifyContent: 'space-between', padding: '6px 2px' }}>
+                            <Text style={{ color: '#F1F5F9', fontSize: '13px' }}>🤝 {fr.nickname} <Text className='dim small'>({fr.friend_code})</Text></Text>
                             {room.id && room.role === 'owner' && !inCurRoom ? (
-                              <View className='btn sm ghost' onClick={() => handleInviteFriendToRoom(fr.user_id, fr.nickname)}>
+                              <View className='btn sm secondary' onClick={() => handleInviteFriendToRoom(fr.user_id, fr.nickname)}>
                                 {zh() ? '邀进本房' : 'Invite'}
                               </View>
                             ) : (
@@ -658,32 +658,33 @@ export default function Matchups() {
                 </View>
               ) : (
                 <>
-                  <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
-                    <View>
-                      <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}</Text>
-                      <Text className='dim small' style={{ display: 'block' }}>
-                        {room.code
-                          ? (zh() ? `房间口令 #${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `Room #${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)
-                          : (zh() ? '当前为个人单排，可创建或加入老友局' : 'Solo mode — create or join a room')}
-                      </Text>
-                    </View>
-                    {room.code ? (
-                      <View className='row' style={{ gap: '6px' }}>
-                        <View className='btn sm primary' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
-                        {room.id ? (
-                          <View className='btn sm ghost' onClick={handleLeaveRoom}>{zh() ? '退出' : 'Leave'}</View>
-                        ) : null}
-                        {room.id && room.role === 'owner' ? (
-                          <View className='btn sm ghost' style={{ color: '#f87171' }} onClick={handleDisbandRoom}>{zh() ? '解散' : 'Disband'}</View>
-                        ) : null}
-                      </View>
-                    ) : null}
+                  <View style={{ marginBottom: '8px' }}>
+                    <Text className='bold' style={{ color: '#fff', fontSize: '15px', display: 'block' }}>
+                      🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}
+                    </Text>
+                    <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
+                      {room.code
+                        ? (zh() ? `房间口令 #${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `Room #${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)
+                        : (zh() ? '当前为个人单排，可创建或加入老友局' : 'Solo mode — create or join a room')}
+                    </Text>
                   </View>
 
+                  {room.code ? (
+                    <View className='room-actions-row'>
+                      <View className='btn sm primary flex1' onClick={handleCopyInvite}>{zh() ? '+ 邀请好友' : '+ Invite'}</View>
+                      {room.id ? (
+                        <View className='btn sm ghost' onClick={handleLeaveRoom}>{zh() ? '退出' : 'Leave'}</View>
+                      ) : null}
+                      {room.id && room.role === 'owner' ? (
+                        <View className='btn sm danger' onClick={handleDisbandRoom}>{zh() ? '解散' : 'Disband'}</View>
+                      ) : null}
+                    </View>
+                  ) : null}
+
                   {groups.length > 0 && (
-                    <View className='row' style={{ gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                    <View className='row' style={{ gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
                       <View
-                        className={'btn sm ' + (!room.id ? 'primary' : 'ghost')}
+                        className={'btn sm ' + (!room.id ? 'secondary' : 'ghost')}
                         onClick={() => loadAll(null)}
                       >
                         <Text>{zh() ? '个人单排' : 'Solo'}</Text>
@@ -691,7 +692,7 @@ export default function Matchups() {
                       {groups.map((g) => (
                         <View
                           key={g.id}
-                          className={'btn sm ' + (g.id === room.id ? 'primary' : 'ghost')}
+                          className={'btn sm ' + (g.id === room.id ? 'secondary' : 'ghost')}
                           onClick={() => loadAll(g.id)}
                         >
                           <Text>{g.name}</Text>
@@ -700,7 +701,7 @@ export default function Matchups() {
                     </View>
                   )}
 
-                  <View className='row' style={{ gap: '8px', marginBottom: '6px' }}>
+                  <View className='row' style={{ gap: '8px', marginBottom: '8px' }}>
                     <Input
                       className='room-input flex1'
                       placeholder={zh() ? '输入房间口令加入（如 a1b2c3d4）' : 'Enter invite code to join'}
@@ -717,7 +718,7 @@ export default function Matchups() {
                       value={newRoomName}
                       onInput={(e) => setNewRoomName(e.detail.value)}
                     />
-                    <View className='btn sm primary' onClick={handleCreateRoom}>{zh() ? '创建房间' : 'Create'}</View>
+                    <View className='btn sm secondary' onClick={handleCreateRoom}>{zh() ? '创建房间' : 'Create'}</View>
                   </View>
                 </>
               )}

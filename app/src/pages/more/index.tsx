@@ -361,14 +361,9 @@ export default function Profile() {
             )}
           </View>
         )}
-        <View className='pr-row'>
-          <Text className='pr-row-l'>{zh ? '微信账号' : 'WeChat'}</Text>
-          <Text className='dim small'>{zh ? '待接入小程序 / 微信登录' : 'Not linked'}</Text>
-        </View>
-        <View className='pr-row'>
-          <Text className='pr-row-l'>Apple ID</Text>
-          <Text className='dim small'>{zh ? 'iOS 端可用 Sign in with Apple' : 'Available on iOS'}</Text>
-        </View>
+        <Text className='dim small' style={{ display: 'block', paddingTop: '6px' }}>
+          {zh ? '后续版本将在微信小程序与 iOS 端支持微信 / Apple ID 登录' : 'WeChat & Sign in with Apple will be enabled on Mini Program & iOS'}
+        </Text>
       </View>
 
       {isSuperAdmin(auth) && (
@@ -392,10 +387,6 @@ export default function Profile() {
           <Text className='pr-row-l'>{zh ? '个人历史战绩与得分记录' : 'My Game History & Scores'}</Text>
           <Text className='blue small'>{zh ? '查看 ›' : 'View ›'}</Text>
         </View>
-        <View className='pr-row' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index?tab=friends' })}>
-          <Text className='pr-row-l'>{zh ? '我的好友与好友码' : 'Friends & Friend Code'}</Text>
-          <Text className='blue small'>{zh ? '管理 ›' : 'Manage ›'}</Text>
-        </View>
         <View className='pr-row' onClick={() => setLang(zh ? 'en' : 'zh')}>
           <Text className='pr-row-l'>{zh ? '界面语言' : 'Language'}</Text>
           <View className='picker'>{t('lang')}</View>
@@ -406,7 +397,7 @@ export default function Profile() {
         </View>
         <View className='pr-row'>
           <Text className='pr-row-l'>{zh ? '赛前开赛提醒' : 'Tip-off Reminders'}</Text>
-          <Switch checked={Boolean(profile.notifyTipoff)} color='#6EE2F5' onChange={(e) => toggleNotify(e.detail.value)} />
+          <Switch checked={Boolean(profile.notifyTipoff)} color='#56D4F0' onChange={(e) => toggleNotify(e.detail.value)} />
         </View>
       </View>
 
