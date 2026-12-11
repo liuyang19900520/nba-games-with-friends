@@ -320,10 +320,15 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
       }
     }
 
-    // 3c. Sync player salaries (once when many players lack salary, or with --salaries)
+    // 3c. Sync player salaries & properly spaced English names from ESPN rosters
     if (!gamesOnly) {
-      const [{ need_sal }] = await query<{ need_sal: number }>(`SELECT count(*)::int AS need_sal FROM public.players WHERE salary IS NULL`);
-      if (argv.includes("--salaries") || need_sal > 50) {
+      const [{ need_sal, need_name }] = await query<{ need_sal: number; need_name: number }>(`
+        SELECT
+          count(*) FILTER (WHERE salary IS NULL)::int AS need_sal,
+          count(*) FILTER (WHERE name NOT LIKE '% %')::int AS need_name
+        FROM public.players
+      `);
+      if (argv.includes("--salaries") || need_sal > 50 || need_name > 50) {
         for (let tid = 1; tid <= 30; tid++) {
           try {
             const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${tid}/roster`);
@@ -331,14 +336,22 @@ export async function run(argv = process.argv.slice(2)): Promise<{ runId: number
             const data: any = await r.json();
             const teamAbbr = data.team?.abbreviation;
             for (const a of data.athletes || []) {
-              const sal = a.contract?.salary;
               const name = String(a.fullName || "").trim();
-              if (!name || !sal) continue;
-              const contracts = JSON.stringify([{ season, salary: Number(sal), team_abbr: teamAbbr || null }]);
+              if (!name) continue;
+              const sal = a.contract?.salary ? Number(a.contract.salary) : null;
+              const contracts = sal ? JSON.stringify([{ season, salary: sal, team_abbr: teamAbbr || null }]) : null;
+              const firstName = a.firstName ? String(a.firstName).trim() : null;
+              const lastName = a.lastName ? String(a.lastName).trim() : null;
               await pool.query(
-                `UPDATE public.players SET salary = $2, contracts = $3::jsonb, jersey = coalesce(jersey, $4)
+                `UPDATE public.players
+                 SET name = $1,
+                     first_name = coalesce($5, first_name),
+                     last_name = coalesce($6, last_name),
+                     salary = coalesce($2, salary),
+                     contracts = coalesce($3::jsonb, contracts),
+                     jersey = coalesce(jersey, $4)
                  WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower($1), '[^a-z0-9]', '', 'g')`,
-                [name, Number(sal), contracts, a.jersey ? String(a.jersey) : null],
+                [name, sal, contracts, a.jersey ? String(a.jersey) : null, firstName, lastName],
               );
             }
           } catch (_) { /* ignore individual team roster error */ }

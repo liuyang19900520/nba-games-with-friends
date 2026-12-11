@@ -97,7 +97,8 @@ export default function Profile() {
   }
 
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
-  const displayName = auth?.user?.name || profile.nickname
+  const rawNick = auth?.user?.name || profile.nickname
+  const displayName = !zh && rawNick === 'NBA 球迷' ? 'NBA Fan' : rawNick
 
   return (
     <View className='page'>

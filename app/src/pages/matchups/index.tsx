@@ -353,7 +353,7 @@ export default function Matchups() {
           <View className='flex1' style={{ minWidth: 0 }}>
             <Text className='h-title'>{zh() ? '赛日计分与好友对战' : 'Matchups & Scoring'}</Text>
             <View className='mu-meta-row'>
-              <Text className='dim small'>🏀 {room.name}{room.code ? ` #${room.code}` : ''}</Text>
+              <Text className='dim small'>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}{room.code ? ` #${room.code}` : ''}</Text>
               <View className='mu-date-nav'>
                 <Text className='blue small' onClick={() => setGameDate(addDays(gameDate, -1))}>‹</Text>
                 <Text className='small mu-date-txt'>{gameDate}</Text>
@@ -530,7 +530,7 @@ export default function Matchups() {
                 <>
                   <View className='row' style={{ justifyContent: 'space-between', marginBottom: '8px' }}>
                     <View>
-                      <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {room.name}</Text>
+                      <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>🏀 {!room.id && !zh() ? 'Solo Mode' : room.name}</Text>
                       <Text className='dim small' style={{ display: 'block' }}>
                         {room.code
                           ? (zh() ? `房间口令 #${room.code} · 成员 ${(matchupData?.members || []).length || entries.length} 人 · 已出阵 ${entries.length} 人` : `Room #${room.code} · ${(matchupData?.members || []).length || entries.length} members · ${entries.length} lineups`)

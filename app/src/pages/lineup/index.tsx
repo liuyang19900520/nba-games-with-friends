@@ -384,17 +384,19 @@ function Picker({ slot, base, slots, tonight, maxBudget, onClose, onPick, onRemo
   const [onlyTonight, setOnlyTonight] = useState(tonight.length > 0)
   const [onlyAffordable, setOnlyAffordable] = useState(false)
   const [team, setTeam] = useState('')
+  const [limit, setLimit] = useState(40)
   const tonightTeams = useMemo(() => tonight.flatMap((g: any) => [g.away, g.home]), [tonight])
   const taken = new Set(Object.values(slots).filter(Boolean).map((p: any) => p.id))
   const k = kw.trim().toLowerCase()
 
-  const list = (q.data?.players || []).filter((p: any) =>
+  const filtered = useMemo(() => (q.data?.players || []).filter((p: any) =>
     (!pos || fits(p.position, pos)) &&
     (!team || p.team?.abbr === team) &&
     (!onlyTonight || tonightTeams.some((x: any) => x.id === p.team?.id)) &&
     (!onlyAffordable || (Number(p.salary) || 0) <= maxBudget) &&
     (!k || String(p.name).toLowerCase().includes(k) || String(p.name_zh || '').includes(kw.trim())))
-    .sort((a: any, b: any) => (b.pts ?? -1) - (a.pts ?? -1)).slice(0, 80)
+    .sort((a: any, b: any) => (b.pts ?? -1) - (a.pts ?? -1)), [q.data, pos, team, onlyTonight, onlyAffordable, maxBudget, k, kw, tonightTeams])
+  const list = filtered.slice(0, limit)
 
   return (
     <View className='sheet-mask' onClick={onClose}>
@@ -406,28 +408,30 @@ function Picker({ slot, base, slots, tonight, maxBudget, onClose, onPick, onRemo
               {zh() ? `可用预算: ${money(Math.max(0, maxBudget))}` : `Budget: ${money(Math.max(0, maxBudget))}`}
             </Text>
           </View>
-          <View className='row' style={{ gap: '12px' }}>
+          <View className='row' style={{ gap: '12px', alignItems: 'center' }}>
             {slots[slot] && <Text className='orange small' onClick={onRemove}>{zh() ? '移除' : 'Remove'}</Text>}
-            <Text className='dim' onClick={onClose}>✕</Text>
+            <View style={{ padding: '6px 10px', cursor: 'pointer' }} onClick={onClose}>
+              <Text className='dim' style={{ fontSize: '16px' }}>✕</Text>
+            </View>
           </View>
         </View>
-        <Input className='search' placeholder={zh() ? '搜索球员（中/英文）' : 'Search players'} value={kw} onInput={(e) => setKw(e.detail.value)} />
+        <Input className='search' placeholder={zh() ? '搜索球员（中/英文）' : 'Search players'} value={kw} onInput={(e) => { setKw(e.detail.value); setLimit(40) }} />
         <ScrollView scrollX className='fchips'>
           {['', 'G', 'F', 'C'].map((x) => (
-            <View key={x || 'all'} className={'chip' + (pos === x ? ' on' : '')} onClick={() => setPos(x)}>
+            <View key={x || 'all'} className={'chip' + (pos === x ? ' on' : '')} onClick={() => { setPos(x); setLimit(40) }}>
               {x || (zh() ? '全部位置' : 'All')}
             </View>
           ))}
-          <View className={'chip' + (onlyAffordable ? ' on' : '')} onClick={() => setOnlyAffordable(!onlyAffordable)}>
+          <View className={'chip' + (onlyAffordable ? ' on' : '')} onClick={() => { setOnlyAffordable(!onlyAffordable); setLimit(40) }}>
             {zh() ? '仅看买得起' : 'Affordable'}
           </View>
           {tonight.length > 0 && (
-            <View className={'chip' + (onlyTonight ? ' on' : '')} onClick={() => { setOnlyTonight(!onlyTonight); setTeam('') }}>
+            <View className={'chip' + (onlyTonight ? ' on' : '')} onClick={() => { setOnlyTonight(!onlyTonight); setTeam(''); setLimit(40) }}>
               {zh() ? '仅今晚比赛' : 'Tonight only'}
             </View>
           )}
           {(onlyTonight ? tonightTeams : []).map((x: any) => (
-            <View key={x.id} className={'chip' + (team === x.abbr ? ' on' : '')} onClick={() => setTeam(team === x.abbr ? '' : x.abbr)}>
+            <View key={x.id} className={'chip' + (team === x.abbr ? ' on' : '')} onClick={() => { setTeam(team === x.abbr ? '' : x.abbr); setLimit(40) }}>
               {teamName(x)}
             </View>
           ))}
@@ -451,6 +455,11 @@ function Picker({ slot, base, slots, tonight, maxBudget, onClose, onPick, onRemo
                 </View>
               )
             })}
+            {filtered.length > list.length && (
+              <View className='btn sm ghost' style={{ margin: '10px auto', display: 'block', textAlign: 'center' }} onClick={() => setLimit((n) => n + 40)}>
+                <Text>{zh() ? `加载更多 (${list.length}/${filtered.length})` : `Load more (${list.length}/${filtered.length})`}</Text>
+              </View>
+            )}
           </Loader>
         </ScrollView>
       </View>
