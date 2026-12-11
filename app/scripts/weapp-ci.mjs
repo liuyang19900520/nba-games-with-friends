@@ -33,7 +33,13 @@ if (!['upload', 'preview', 'cloud'].includes(action)) {
   process.exit(1)
 }
 
-const appid = (process.env.WECHAT_APPID || '').trim()
+let projectConfigAppId = ''
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(appRoot, 'project.config.json'), 'utf8'))
+  projectConfigAppId = String(cfg?.appid || '').trim()
+} catch (_) {}
+
+const appid = (process.env.WECHAT_APPID || projectConfigAppId).trim()
 const rawKey = (process.env.WECHAT_PRIVATE_KEY || '').trim()
 const keyPathEnv = (process.env.WECHAT_PRIVATE_KEY_PATH || '').trim()
 

@@ -3,7 +3,7 @@
   "cloudfunctionRoot": "cloudfunctions/",
   "projectname": "nba-games-with-friends",
   "description": "NBA Games with Friends (v2) — 每日5人薪资帽选阵与好友PK",
-  "appid": "touristappid",
+  "appid": "wxd1f487978b59e764",
   "compileType": "miniprogram",
   "libVersion": "3.7.0",
   "setting": {
