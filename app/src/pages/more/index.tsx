@@ -5,8 +5,8 @@ import { api } from '../../lib/api'
 import { t, setLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
-  AuthSession, IS_WEAPP, loadAuthSession, startGoogleOAuth,
-  consumeGoogleOAuthCallback, signInWithEmail, signUpWithEmail, signOutAuth, isSuperAdmin,
+  AuthSession, IS_WEAPP, loadAuthSession, startGoogleOAuth, signInWithWeChat,
+  consumeGoogleOAuthCallback, signInWithEmail, signUpWithEmail, signOutAuth, isSuperAdmin, updateLocalAuthUser,
 } from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
 import './index.less'
@@ -36,7 +36,7 @@ export default function Profile() {
   const [editing, setEditing] = useState(false)
   const [nameDraft, setNameDraft] = useState(profile.nickname)
   const [auth, setAuth] = useState<AuthSession | null>(() => loadAuthSession())
-  const [emailOpen, setEmailOpen] = useState(IS_WEAPP)
+  const [emailOpen, setEmailOpen] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
@@ -91,6 +91,27 @@ export default function Profile() {
     if (cur?.access_token) loadFriends()
   })
 
+  const handleWeChatAuth = async () => {
+    if (authBusy) return
+    setAuthBusy(true)
+    try {
+      const nick = profile.nickname && profile.nickname !== 'NBA 球迷' ? profile.nickname : undefined
+      const res = await signInWithWeChat(nick)
+      if (res.session) {
+        setAuth(res.session)
+        setEmailOpen(false)
+        Taro.showToast({
+          title: res.bound ? (zh ? '已绑定微信 ID' : 'WeChat linked') : (zh ? '微信登录成功' : 'Signed in with WeChat'),
+          icon: 'success',
+        })
+      } else if (res.error) {
+        Taro.showToast({ title: res.error, icon: 'none', duration: 3500 })
+      }
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const handleRequestFriend = async () => {
     const code = friendCodeInput.trim().replace(/^#/, '')
     if (!code) return
@@ -114,11 +135,20 @@ export default function Profile() {
     }
   }
 
-  const saveName = () => {
-    const next = { ...profile, nickname: nameDraft.trim() || (zh ? 'NBA 球迷' : 'NBA Fan') }
+  const saveName = async () => {
+    const clean = nameDraft.trim() || (zh ? 'NBA 球迷' : 'NBA Fan')
+    const next = { ...profile, nickname: clean }
     setProfile(next)
     setEditing(false)
     try { Taro.setStorageSync(PROFILE_KEY, next) } catch (_) {}
+    if (auth?.access_token) {
+      try {
+        await api.updateProfile({ nickname: clean })
+        const updated = updateLocalAuthUser({ name: clean })
+        if (updated) setAuth(updated)
+        Taro.showToast({ title: zh ? '昵称已同步' : 'Nickname saved', icon: 'success' })
+      } catch (_) {}
+    }
   }
 
   const toggleNotify = (val: boolean) => {
@@ -194,9 +224,11 @@ export default function Profile() {
                 <View className='row' style={{ gap: '6px' }}>
                   <Input
                     className='pr-input'
+                    type={IS_WEAPP ? 'nickname' : 'text'}
                     value={nameDraft}
                     onInput={(e) => setNameDraft(e.detail.value)}
-                    placeholder={zh ? '输入昵称' : 'Nickname'}
+                    onBlur={(e) => { if (e?.detail?.value) setNameDraft(e.detail.value) }}
+                    placeholder={zh ? (IS_WEAPP ? '点击获取微信昵称' : '输入昵称') : 'Nickname'}
                   />
                   <View className='btn sm' onClick={saveName}><Text>{zh ? '保存' : 'Save'}</Text></View>
                 </View>
@@ -207,9 +239,11 @@ export default function Profile() {
                 </View>
               )}
               <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
-                {auth?.user?.email
-                  ? `${auth.user.provider || 'Auth'} · ${auth.user.email}`
-                  : (zh ? '本地访客账号 · 也可直接体验单排选阵' : 'Guest · Solo lineup available')}
+                {auth?.user?.provider === 'wechat_mp'
+                  ? (zh ? `微信 ID 已登录${auth.user.email ? ` · ${auth.user.email}` : ''}` : `WeChat ID${auth.user.email ? ` · ${auth.user.email}` : ''}`)
+                  : auth?.user?.email
+                    ? `${auth.user.provider || 'Auth'} · ${auth.user.email}`
+                    : (zh ? '本地访客账号 · 也可直接体验单排选阵' : 'Guest · Solo lineup available')}
               </Text>
             </View>
           </View>
@@ -239,8 +273,8 @@ export default function Profile() {
             <Text className='dim small' style={{ flex: 1, marginRight: '8px' }}>
               {zh ? '登录后查看你的好友码、好友列表并邀约房间 PK' : 'Sign in to view your friend code, friends list & room PK'}
             </Text>
-            <View className='btn sm primary' onClick={() => (IS_WEAPP ? setEmailOpen(true) : startGoogleOAuth())}>
-              <Text>{zh ? '去登录' : 'Sign in'}</Text>
+            <View className={'btn sm ' + (IS_WEAPP ? 'wechat' : 'primary')} onClick={() => (IS_WEAPP ? handleWeChatAuth() : startGoogleOAuth())}>
+              <Text>{authBusy ? '...' : (zh ? (IS_WEAPP ? '微信登录' : '去登录') : 'Sign in')}</Text>
             </View>
           </View>
         ) : (
@@ -324,10 +358,29 @@ export default function Profile() {
         )}
       </View>
 
-      {/* Account Binding (H5: Google + Email; WeChat Mini Program: Email primary + WeChat login placeholder) */}
+      {/* Account Binding (H5: Google + Email; WeChat Mini Program: WeChat 1-tap + Email bind) */}
       <View className='pr-section card'>
         <Text className='pr-sec-t'>{zh ? '账号与登录绑定' : 'Account & Sign-in'}</Text>
-        {!IS_WEAPP ? (
+        {IS_WEAPP ? (
+          <>
+            <View className='pr-row' onClick={() => (auth?.user?.provider === 'wechat_mp' ? handleSignOut() : handleWeChatAuth())}>
+              <Text className='pr-row-l'>{zh ? '微信 ID 登录' : 'WeChat ID'}</Text>
+              {auth?.user?.provider === 'wechat_mp' ? (
+                <Text className='orange small'>{zh ? '已登录 · 点击退出' : 'Signed in · Sign out'}</Text>
+              ) : (
+                <View className='btn sm wechat'>
+                  <Text>{authBusy ? '...' : (auth ? (zh ? '绑定当前微信 ID' : 'Link WeChat') : (zh ? '微信一键登录' : 'WeChat Sign in'))}</Text>
+                </View>
+              )}
+            </View>
+            {auth && auth.user.provider !== 'wechat_mp' && (
+              <View className='pr-row' onClick={handleSignOut}>
+                <Text className='pr-row-l'>{auth.user.email || (zh ? '邮箱账号' : 'Email Account')}</Text>
+                <Text className='orange small'>{zh ? '点击退出登录' : 'Sign out'}</Text>
+              </View>
+            )}
+          </>
+        ) : (
           <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
             <Text className='pr-row-l'>Google (Supabase Auth)</Text>
             {auth ? (
@@ -336,12 +389,7 @@ export default function Profile() {
               <View className='btn sm primary'><Text>{zh ? 'Google 注册 / 登录' : 'Sign in with Google'}</Text></View>
             )}
           </View>
-        ) : auth ? (
-          <View className='pr-row' onClick={handleSignOut}>
-            <Text className='pr-row-l'>{auth.user.email || (zh ? '已登录账号' : 'Signed-in Account')}</Text>
-            <Text className='orange small'>{zh ? '点击退出登录' : 'Sign out'}</Text>
-          </View>
-        ) : null}
+        )}
         {!auth && (
           <View style={{ padding: '8px 0' }}>
             <View className='pr-row' style={{ borderBottom: 'none', padding: '4px 0' }} onClick={() => setEmailOpen(!emailOpen)}>
@@ -377,8 +425,8 @@ export default function Profile() {
         )}
         <Text className='dim small' style={{ display: 'block', paddingTop: '6px' }}>
           {IS_WEAPP
-            ? (zh ? '小程序端支持与网页端同一邮箱账号互通；配置微信 AppID/AppSecret 后可开启微信一键登录' : 'Uses the same email account as Web; WeChat one-tap login activates once AppID/Secret are configured')
-            : (zh ? '后续版本将在微信小程序与 iOS 端支持微信 / Apple ID 登录' : 'WeChat & Sign in with Apple will be enabled on Mini Program & iOS')}
+            ? (zh ? '支持微信 ID 一键登录；若已有网页版邮箱账号，可先邮箱登录后再点击「绑定当前微信 ID」实现双端数据互通' : 'Supports 1-tap WeChat ID login; sign in with Email first to link your existing Web account')
+            : (zh ? '微信小程序端支持微信 ID 一键登录与邮箱账号绑定互通' : 'WeChat Mini Program supports 1-tap WeChat ID login & account linking')}
         </Text>
       </View>
 

@@ -3,6 +3,7 @@ import Taro from '@tarojs/taro'
 const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
 const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY'
 const API_MODE = process.env.TARO_APP_API_MODE || 'request'
+const API_BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 const SESSION_KEY = 'supabase:session:v1'
 export const IS_WEAPP = process.env.TARO_ENV === 'weapp'
 const isH5 = () => Taro.getEnv() === Taro.ENV_TYPE.WEB && typeof window !== 'undefined'
@@ -14,6 +15,8 @@ export interface AuthUser {
   name?: string
   avatar_url?: string
   provider?: string
+  openid?: string
+  friend_code?: string
 }
 
 export interface AuthSession {
@@ -188,6 +191,77 @@ export async function signUpWithEmail(email: string, password: string): Promise<
   } catch (e: any) {
     return { error: e?.errMsg || e?.message || '网络错误' }
   }
+}
+
+export async function signInWithWeChat(nickname?: string): Promise<{ session?: AuthSession; bound?: boolean; error?: string }> {
+  if (!IS_WEAPP) {
+    return { error: '请在微信小程序中使用微信一键登录' }
+  }
+  try {
+    const loginRes = await Taro.login()
+    const code = loginRes?.code
+    if (!code) return { error: '未获取到微信登录凭证 (code)' }
+
+    const existing = loadAuthSession()
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (existing?.access_token) headers.Authorization = `Bearer ${existing.access_token}`
+    const body: Record<string, any> = { code }
+    if (nickname && nickname.trim()) body.nickname = nickname.trim()
+
+    let status = 500
+    let data: any = null
+    if (API_MODE === 'cloud' && typeof wx !== 'undefined' && wx.cloud) {
+      if (!authCloudInited) {
+        wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined })
+        authCloudInited = true
+      }
+      const r: any = await wx.cloud.callFunction({
+        name: 'api',
+        data: { target: 'api', method: 'POST', path: '/api/v1/auth/wechat', headers, body },
+      })
+      const res = r?.result || {}
+      status = Number(res.status) || 500
+      data = res.body ?? res
+    } else {
+      const r = await Taro.request({
+        url: `${API_BASE}/api/v1/auth/wechat`,
+        method: 'POST',
+        header: headers,
+        data: body,
+        timeout: 20000,
+      })
+      status = r.statusCode
+      data = r.data
+    }
+
+    if (status < 200 || status >= 300 || !data?.access_token || !data?.user) {
+      return { error: data?.error?.message || data?.msg || `微信登录失败 (${status})` }
+    }
+    const session: AuthSession = {
+      access_token: data.access_token,
+      user: {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.name || '微信球迷',
+        avatar_url: data.user.avatar_url,
+        provider: 'wechat_mp',
+        openid: data.user.openid,
+        friend_code: data.user.friend_code,
+      },
+    }
+    saveAuthSession(session)
+    return { session, bound: !!data.bound }
+  } catch (e: any) {
+    return { error: e?.errMsg || e?.message || '微信登录网络异常' }
+  }
+}
+
+export function updateLocalAuthUser(patch: Partial<AuthUser>): AuthSession | null {
+  const cur = loadAuthSession()
+  if (!cur) return null
+  const next: AuthSession = { ...cur, user: { ...cur.user, ...patch } }
+  saveAuthSession(next)
+  return next
 }
 
 export function signOutAuth() {

@@ -1,4 +1,5 @@
 // Framework-agnostic API: plain (req) => res against the new minimal NBA schema.
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { q } from "./db.ts";
 import { SEASON_TYPES, INJURY_ZH, STATUS_ZH, STAT_LABELS, LEADER_CATS, BASIC_AVG, ADV } from "./i18n.ts";
 import { run as runSync } from "../sync/src/sync.ts";
@@ -535,7 +536,46 @@ async function injuries() {
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "liuyang19900520@gmail.com").toLowerCase();
 const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || "https://mskiqxypbmgcgxhziqjh.supabase.co";
 const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY";
+const WECHAT_APPID = (process.env.WECHAT_APPID || "wxd1f487978b59e764").trim();
+const WECHAT_APPSECRET = (process.env.WECHAT_APPSECRET || "").trim();
 const DEFAULT_SALARY_CAP = 185_000_000;
+const WX_TOKEN_TTL_SEC = 30 * 24 * 3600;
+
+function wxSigningKey(): Buffer | null {
+  const secret = (process.env.APP_JWT_SECRET || WECHAT_APPSECRET || "").trim();
+  if (!secret) return null;
+  return createHash("sha256").update(`nba-v2-wx-jwt:${secret}`).digest();
+}
+
+function signWxToken(userId: string, openid: string): string {
+  const key = wxSigningKey();
+  if (!key) throw new Error("Missing WECHAT_APPSECRET / APP_JWT_SECRET");
+  const payload = Buffer.from(
+    JSON.stringify({ sub: userId, openid, prv: "wechat_mp", exp: Math.floor(Date.now() / 1000) + WX_TOKEN_TTL_SEC }),
+  ).toString("base64url");
+  const sig = createHmac("sha256", key).update(payload).digest("base64url");
+  return `wx.${payload}.${sig}`;
+}
+
+function verifyWxToken(token: string): { sub: string; openid: string } | null {
+  if (!token.startsWith("wx.")) return null;
+  const key = wxSigningKey();
+  if (!key) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  const expected = createHmac("sha256", key).update(payload).digest();
+  let got: Buffer;
+  try { got = Buffer.from(sig, "base64url"); } catch { return null; }
+  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!obj?.sub || !obj?.exp || obj.exp < Math.floor(Date.now() / 1000)) return null;
+    return { sub: String(obj.sub), openid: String(obj.openid || "") };
+  } catch {
+    return null;
+  }
+}
 
 function parseBody(req: Req): any {
   if (!req.body) return {};
@@ -548,11 +588,34 @@ function bearerToken(req: Req): string {
   return authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
 }
 
-interface AuthUserRow { id: string; email: string; nickname: string; avatar_url: string | null; friend_code: string | null }
+interface AuthUserRow { id: string; email: string; nickname: string; avatar_url: string | null; friend_code: string | null; openid?: string | null }
 
 async function getAuthUser(req: Req): Promise<AuthUserRow | null> {
   const token = bearerToken(req);
   if (!token) return null;
+
+  // 1. Native WeChat Mini Program signed session token (wx.<payload>.<sig>)
+  if (token.startsWith("wx.")) {
+    const verified = verifyWxToken(token);
+    if (!verified) return null;
+    const [row] = await q(
+      `SELECT u.id, u.nickname, u.avatar_url, u.friend_code,
+         (SELECT ui.provider_uid FROM public.user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'email' LIMIT 1) AS email
+       FROM public.users u WHERE u.id = $1::uuid AND u.deleted_at IS NULL`,
+      [verified.sub],
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      email: String(row.email || "").toLowerCase(),
+      nickname: row.nickname || "微信球迷",
+      avatar_url: row.avatar_url ?? null,
+      friend_code: row.friend_code ?? null,
+      openid: verified.openid || null,
+    };
+  }
+
+  // 2. Supabase Auth JWT (Google OAuth / Email & Password)
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -589,6 +652,120 @@ async function getAuthUser(req: Req): Promise<AuthUserRow | null> {
     avatar_url: savedUser?.avatar_url ?? avatarUrl,
     friend_code: savedUser?.friend_code ?? null,
   };
+}
+
+async function wechatLogin(req: Req): Promise<Res> {
+  if (!WECHAT_APPSECRET) {
+    return err(503, "wechat_not_configured", "服务端尚未配置 WECHAT_APPSECRET，请先在 Vercel 环境变量中配置后再使用微信登录");
+  }
+  const body = parseBody(req);
+  const code = String(body.code || "").trim();
+  if (!code) return err(400, "bad_code", "缺少微信登录 code");
+  const reqNickname = typeof body.nickname === "string" ? body.nickname.trim().slice(0, 40) : "";
+  const reqAvatar = typeof body.avatar_url === "string" ? body.avatar_url.trim().slice(0, 500) : "";
+
+  const wxUrl = `https://api.weixin.qq.com/sns/jscode2session?appid=${encodeURIComponent(WECHAT_APPID)}&secret=${encodeURIComponent(WECHAT_APPSECRET)}&js_code=${encodeURIComponent(code)}&grant_type=authorization_code`;
+  const wxRes = await fetch(wxUrl);
+  const wxData: any = await wxRes.json().catch(() => ({}));
+  if (!wxRes.ok || wxData.errcode || !wxData.openid) {
+    return err(400, "wechat_auth_failed", `微信登录校验失败: ${wxData.errmsg || wxData.errcode || wxRes.status}`);
+  }
+  const openid = String(wxData.openid);
+  const unionid = wxData.unionid ? String(wxData.unionid) : null;
+
+  // Check if already bound to a user
+  const [existingIdentity] = await q(
+    `SELECT user_id FROM public.user_identities WHERE provider = 'wechat_mp' AND provider_uid = $1`,
+    [openid],
+  );
+
+  // Support binding WeChat ID to an already-signed-in Email/Google account
+  const currentAuthed = await getAuthUser(req);
+  let userId: string;
+  let bound = false;
+
+  if (currentAuthed) {
+    if (existingIdentity && existingIdentity.user_id !== currentAuthed.id) {
+      return err(409, "wechat_already_bound", "该微信已绑定其他账号，请直接退出后使用微信一键登录");
+    }
+    userId = currentAuthed.id;
+    await q(
+      `INSERT INTO public.user_identities (user_id, provider, provider_uid, unionid, app_id, meta)
+       VALUES ($1::uuid, 'wechat_mp', $2, $3, $4, $5::jsonb)
+       ON CONFLICT (provider, provider_uid) DO UPDATE SET last_login_at = now(), unionid = COALESCE(EXCLUDED.unionid, public.user_identities.unionid)`,
+      [userId, openid, unionid, WECHAT_APPID, JSON.stringify({ app_id: WECHAT_APPID })],
+    );
+    bound = true;
+  } else if (existingIdentity?.user_id) {
+    userId = existingIdentity.user_id;
+    await q(
+      `UPDATE public.user_identities SET last_login_at = now(), unionid = COALESCE($2, unionid)
+       WHERE provider = 'wechat_mp' AND provider_uid = $1`,
+      [openid, unionid],
+    );
+  } else {
+    const defaultNick = reqNickname || `微信球迷_${openid.slice(-4)}`;
+    const [created] = await q(
+      `INSERT INTO public.users (nickname, avatar_url) VALUES ($1, $2) RETURNING id`,
+      [defaultNick, reqAvatar || null],
+    );
+    userId = created.id;
+    await q(
+      `INSERT INTO public.user_identities (user_id, provider, provider_uid, unionid, app_id, meta)
+       VALUES ($1::uuid, 'wechat_mp', $2, $3, $4, $5::jsonb)`,
+      [userId, openid, unionid, WECHAT_APPID, JSON.stringify({ app_id: WECHAT_APPID })],
+    );
+  }
+
+  if (reqNickname || reqAvatar) {
+    await q(
+      `UPDATE public.users SET
+         nickname = COALESCE(NULLIF($2, ''), nickname),
+         avatar_url = COALESCE(NULLIF($3, ''), avatar_url)
+       WHERE id = $1::uuid`,
+      [userId, reqNickname, reqAvatar],
+    );
+  }
+
+  const [userRow] = await q(
+    `SELECT u.id, u.nickname, u.avatar_url, u.friend_code,
+       (SELECT ui.provider_uid FROM public.user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'email' LIMIT 1) AS email
+     FROM public.users u WHERE u.id = $1::uuid`,
+    [userId],
+  );
+
+  const accessToken = signWxToken(userId, openid);
+  return json(200, {
+    access_token: accessToken,
+    bound,
+    user: {
+      id: userRow.id,
+      email: userRow.email || undefined,
+      name: userRow.nickname,
+      avatar_url: userRow.avatar_url || undefined,
+      friend_code: userRow.friend_code || undefined,
+      openid,
+      provider: "wechat_mp",
+    },
+  }, "no-store");
+}
+
+async function updateMe(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const nickname = typeof body.nickname === "string" ? body.nickname.trim().slice(0, 40) : "";
+  const avatarUrl = typeof body.avatar_url === "string" ? body.avatar_url.trim().slice(0, 500) : "";
+  if (!nickname && !avatarUrl) return err(400, "bad_body", "请输入要更新的昵称或头像");
+  const [saved] = await q(
+    `UPDATE public.users SET
+       nickname = COALESCE(NULLIF($2, ''), nickname),
+       avatar_url = COALESCE(NULLIF($3, ''), avatar_url)
+     WHERE id = $1::uuid
+     RETURNING id, nickname, avatar_url, friend_code`,
+    [user.id, nickname, avatarUrl],
+  );
+  return json(200, { user: { ...user, nickname: saved.nickname, avatar_url: saved.avatar_url, friend_code: saved.friend_code } }, "no-store");
 }
 
 async function requireUser(req: Req): Promise<AuthUserRow | Res> {
@@ -1403,6 +1580,8 @@ export async function route(req: Req): Promise<Res> {
     if (p === "/api/v1/admin/sync-status") return await adminSyncStatus(req);
     if (p === "/api/v1/admin/sync" && req.method === "POST") return await adminSync(req);
 
+    if (p === "/api/v1/auth/wechat" && req.method === "POST") return await wechatLogin(req);
+    if (p === "/api/v1/me" && req.method === "PUT") return await updateMe(req);
     if (p === "/api/v1/me") return await getMe(req);
     if (p === "/api/v1/friends" && req.method === "GET") return await getFriends(req);
     if (p === "/api/v1/friends/request" && req.method === "POST") return await requestFriend(req);

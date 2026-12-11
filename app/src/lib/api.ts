@@ -138,6 +138,7 @@ export const api = {
   leaders: (season: number, type: number, category: string, limit = 30) => get(`/api/v1/leaders?season=${season}&season_type=${type}&category=${category}&limit=${limit}`, 300),
   injuries: () => get('/api/v1/injuries', 300),
   me: () => requestAuth('GET', '/api/v1/me'),
+  updateProfile: (body: { nickname?: string; avatar_url?: string }) => requestAuth('PUT', '/api/v1/me', body),
   friends: () => requestAuth('GET', '/api/v1/friends'),
   requestFriend: (friend_code: string) => requestAuth('POST', '/api/v1/friends/request', { friend_code }),
   respondFriend: (id: number | string, action: 'accept' | 'decline') => requestAuth('POST', `/api/v1/friends/${id}/respond`, { action }),

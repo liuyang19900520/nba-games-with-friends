@@ -1,5 +1,8 @@
 import{createRequire}from'module';const require=createRequire(import.meta.url);
 
+// api/handlers.ts
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
 // api/db.ts
 import pg from "pg";
 pg.types.setTypeParser(1082, (v) => v);
@@ -2602,7 +2605,47 @@ async function injuries() {
 var SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || "liuyang19900520@gmail.com").toLowerCase();
 var SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || "https://mskiqxypbmgcgxhziqjh.supabase.co";
 var SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY";
+var WECHAT_APPID = (process.env.WECHAT_APPID || "wxd1f487978b59e764").trim();
+var WECHAT_APPSECRET = (process.env.WECHAT_APPSECRET || "").trim();
 var DEFAULT_SALARY_CAP = 185e6;
+var WX_TOKEN_TTL_SEC = 30 * 24 * 3600;
+function wxSigningKey() {
+  const secret = (process.env.APP_JWT_SECRET || WECHAT_APPSECRET || "").trim();
+  if (!secret) return null;
+  return createHash("sha256").update(`nba-v2-wx-jwt:${secret}`).digest();
+}
+function signWxToken(userId, openid) {
+  const key = wxSigningKey();
+  if (!key) throw new Error("Missing WECHAT_APPSECRET / APP_JWT_SECRET");
+  const payload = Buffer.from(
+    JSON.stringify({ sub: userId, openid, prv: "wechat_mp", exp: Math.floor(Date.now() / 1e3) + WX_TOKEN_TTL_SEC })
+  ).toString("base64url");
+  const sig = createHmac("sha256", key).update(payload).digest("base64url");
+  return `wx.${payload}.${sig}`;
+}
+function verifyWxToken(token) {
+  if (!token.startsWith("wx.")) return null;
+  const key = wxSigningKey();
+  if (!key) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  const expected = createHmac("sha256", key).update(payload).digest();
+  let got;
+  try {
+    got = Buffer.from(sig, "base64url");
+  } catch {
+    return null;
+  }
+  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!obj?.sub || !obj?.exp || obj.exp < Math.floor(Date.now() / 1e3)) return null;
+    return { sub: String(obj.sub), openid: String(obj.openid || "") };
+  } catch {
+    return null;
+  }
+}
 function parseBody(req) {
   if (!req.body) return {};
   try {
@@ -2619,6 +2662,25 @@ function bearerToken(req) {
 async function getAuthUser(req) {
   const token = bearerToken(req);
   if (!token) return null;
+  if (token.startsWith("wx.")) {
+    const verified = verifyWxToken(token);
+    if (!verified) return null;
+    const [row] = await q(
+      `SELECT u.id, u.nickname, u.avatar_url, u.friend_code,
+         (SELECT ui.provider_uid FROM public.user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'email' LIMIT 1) AS email
+       FROM public.users u WHERE u.id = $1::uuid AND u.deleted_at IS NULL`,
+      [verified.sub]
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      email: String(row.email || "").toLowerCase(),
+      nickname: row.nickname || "\u5FAE\u4FE1\u7403\u8FF7",
+      avatar_url: row.avatar_url ?? null,
+      friend_code: row.friend_code ?? null,
+      openid: verified.openid || null
+    };
+  }
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -2654,6 +2716,109 @@ async function getAuthUser(req) {
     avatar_url: savedUser?.avatar_url ?? avatarUrl,
     friend_code: savedUser?.friend_code ?? null
   };
+}
+async function wechatLogin(req) {
+  if (!WECHAT_APPSECRET) {
+    return err(503, "wechat_not_configured", "\u670D\u52A1\u7AEF\u5C1A\u672A\u914D\u7F6E WECHAT_APPSECRET\uFF0C\u8BF7\u5148\u5728 Vercel \u73AF\u5883\u53D8\u91CF\u4E2D\u914D\u7F6E\u540E\u518D\u4F7F\u7528\u5FAE\u4FE1\u767B\u5F55");
+  }
+  const body = parseBody(req);
+  const code = String(body.code || "").trim();
+  if (!code) return err(400, "bad_code", "\u7F3A\u5C11\u5FAE\u4FE1\u767B\u5F55 code");
+  const reqNickname = typeof body.nickname === "string" ? body.nickname.trim().slice(0, 40) : "";
+  const reqAvatar = typeof body.avatar_url === "string" ? body.avatar_url.trim().slice(0, 500) : "";
+  const wxUrl = `https://api.weixin.qq.com/sns/jscode2session?appid=${encodeURIComponent(WECHAT_APPID)}&secret=${encodeURIComponent(WECHAT_APPSECRET)}&js_code=${encodeURIComponent(code)}&grant_type=authorization_code`;
+  const wxRes = await fetch(wxUrl);
+  const wxData = await wxRes.json().catch(() => ({}));
+  if (!wxRes.ok || wxData.errcode || !wxData.openid) {
+    return err(400, "wechat_auth_failed", `\u5FAE\u4FE1\u767B\u5F55\u6821\u9A8C\u5931\u8D25: ${wxData.errmsg || wxData.errcode || wxRes.status}`);
+  }
+  const openid = String(wxData.openid);
+  const unionid = wxData.unionid ? String(wxData.unionid) : null;
+  const [existingIdentity] = await q(
+    `SELECT user_id FROM public.user_identities WHERE provider = 'wechat_mp' AND provider_uid = $1`,
+    [openid]
+  );
+  const currentAuthed = await getAuthUser(req);
+  let userId;
+  let bound = false;
+  if (currentAuthed) {
+    if (existingIdentity && existingIdentity.user_id !== currentAuthed.id) {
+      return err(409, "wechat_already_bound", "\u8BE5\u5FAE\u4FE1\u5DF2\u7ED1\u5B9A\u5176\u4ED6\u8D26\u53F7\uFF0C\u8BF7\u76F4\u63A5\u9000\u51FA\u540E\u4F7F\u7528\u5FAE\u4FE1\u4E00\u952E\u767B\u5F55");
+    }
+    userId = currentAuthed.id;
+    await q(
+      `INSERT INTO public.user_identities (user_id, provider, provider_uid, unionid, app_id, meta)
+       VALUES ($1::uuid, 'wechat_mp', $2, $3, $4, $5::jsonb)
+       ON CONFLICT (provider, provider_uid) DO UPDATE SET last_login_at = now(), unionid = COALESCE(EXCLUDED.unionid, public.user_identities.unionid)`,
+      [userId, openid, unionid, WECHAT_APPID, JSON.stringify({ app_id: WECHAT_APPID })]
+    );
+    bound = true;
+  } else if (existingIdentity?.user_id) {
+    userId = existingIdentity.user_id;
+    await q(
+      `UPDATE public.user_identities SET last_login_at = now(), unionid = COALESCE($2, unionid)
+       WHERE provider = 'wechat_mp' AND provider_uid = $1`,
+      [openid, unionid]
+    );
+  } else {
+    const defaultNick = reqNickname || `\u5FAE\u4FE1\u7403\u8FF7_${openid.slice(-4)}`;
+    const [created] = await q(
+      `INSERT INTO public.users (nickname, avatar_url) VALUES ($1, $2) RETURNING id`,
+      [defaultNick, reqAvatar || null]
+    );
+    userId = created.id;
+    await q(
+      `INSERT INTO public.user_identities (user_id, provider, provider_uid, unionid, app_id, meta)
+       VALUES ($1::uuid, 'wechat_mp', $2, $3, $4, $5::jsonb)`,
+      [userId, openid, unionid, WECHAT_APPID, JSON.stringify({ app_id: WECHAT_APPID })]
+    );
+  }
+  if (reqNickname || reqAvatar) {
+    await q(
+      `UPDATE public.users SET
+         nickname = COALESCE(NULLIF($2, ''), nickname),
+         avatar_url = COALESCE(NULLIF($3, ''), avatar_url)
+       WHERE id = $1::uuid`,
+      [userId, reqNickname, reqAvatar]
+    );
+  }
+  const [userRow] = await q(
+    `SELECT u.id, u.nickname, u.avatar_url, u.friend_code,
+       (SELECT ui.provider_uid FROM public.user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'email' LIMIT 1) AS email
+     FROM public.users u WHERE u.id = $1::uuid`,
+    [userId]
+  );
+  const accessToken = signWxToken(userId, openid);
+  return json(200, {
+    access_token: accessToken,
+    bound,
+    user: {
+      id: userRow.id,
+      email: userRow.email || void 0,
+      name: userRow.nickname,
+      avatar_url: userRow.avatar_url || void 0,
+      friend_code: userRow.friend_code || void 0,
+      openid,
+      provider: "wechat_mp"
+    }
+  }, "no-store");
+}
+async function updateMe(req) {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const body = parseBody(req);
+  const nickname = typeof body.nickname === "string" ? body.nickname.trim().slice(0, 40) : "";
+  const avatarUrl = typeof body.avatar_url === "string" ? body.avatar_url.trim().slice(0, 500) : "";
+  if (!nickname && !avatarUrl) return err(400, "bad_body", "\u8BF7\u8F93\u5165\u8981\u66F4\u65B0\u7684\u6635\u79F0\u6216\u5934\u50CF");
+  const [saved] = await q(
+    `UPDATE public.users SET
+       nickname = COALESCE(NULLIF($2, ''), nickname),
+       avatar_url = COALESCE(NULLIF($3, ''), avatar_url)
+     WHERE id = $1::uuid
+     RETURNING id, nickname, avatar_url, friend_code`,
+    [user.id, nickname, avatarUrl]
+  );
+  return json(200, { user: { ...user, nickname: saved.nickname, avatar_url: saved.avatar_url, friend_code: saved.friend_code } }, "no-store");
 }
 async function requireUser(req) {
   const token = bearerToken(req);
@@ -3368,6 +3533,8 @@ async function route(req) {
     if (p === "/api/v1/cron/sync") return await cronSync(req);
     if (p === "/api/v1/admin/sync-status") return await adminSyncStatus(req);
     if (p === "/api/v1/admin/sync" && req.method === "POST") return await adminSync(req);
+    if (p === "/api/v1/auth/wechat" && req.method === "POST") return await wechatLogin(req);
+    if (p === "/api/v1/me" && req.method === "PUT") return await updateMe(req);
     if (p === "/api/v1/me") return await getMe(req);
     if (p === "/api/v1/friends" && req.method === "GET") return await getFriends(req);
     if (p === "/api/v1/friends/request" && req.method === "POST") return await requestFriend(req);

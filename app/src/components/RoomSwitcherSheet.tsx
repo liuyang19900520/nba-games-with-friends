@@ -3,7 +3,7 @@ import Taro from '@tarojs/taro'
 import { useState } from 'react'
 import { api } from '../lib/api'
 import { getLang } from '../lib/i18n'
-import { AuthSession, IS_WEAPP, startGoogleOAuth } from '../lib/supabaseAuth'
+import { AuthSession, IS_WEAPP, startGoogleOAuth, signInWithWeChat } from '../lib/supabaseAuth'
 import { RoomState, loadCap } from '../lib/scoring'
 import './RoomSwitcherSheet.less'
 
@@ -34,6 +34,23 @@ export default function RoomSwitcherSheet({
   const [busy, setBusy] = useState(false)
 
   if (!open) return null
+
+  const handleWxLogin = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const res = await signInWithWeChat()
+      if (res.session) {
+        Taro.showToast({ title: zh() ? '微信登录成功' : 'Signed in', icon: 'success' })
+        onClose()
+        Taro.redirectTo({ url: '/pages/matchups/index' })
+      } else if (res.error) {
+        Taro.showToast({ title: res.error, icon: 'none', duration: 3500 })
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const handleJoin = async () => {
     const code = joinCode.trim().replace(/^#/, '')
@@ -91,8 +108,13 @@ export default function RoomSwitcherSheet({
                 {zh() ? '与好友共用同一套薪资帽和计分规则，按真实赛况自动排名' : 'Compete with friends using shared rules and live NBA box scores'}
               </Text>
               {IS_WEAPP ? (
-                <View className='btn lg primary' style={{ width: '100%' }} onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
-                  {zh() ? '前往「我的」邮箱登录 / 注册' : 'Sign in with Email'}
+                <View className='row' style={{ gap: '8px' }}>
+                  <View className='btn lg wechat flex1' onClick={handleWxLogin}>
+                    {busy ? '...' : (zh() ? '微信一键登录' : 'WeChat Sign in')}
+                  </View>
+                  <View className='btn lg ghost' onClick={() => { onClose(); Taro.redirectTo({ url: '/pages/more/index' }) }}>
+                    {zh() ? '邮箱登录' : 'Email'}
+                  </View>
                 </View>
               ) : (
                 <View className='row' style={{ gap: '8px' }}>
