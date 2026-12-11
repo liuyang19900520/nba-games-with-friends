@@ -114,7 +114,7 @@ export default function Matchups() {
           setRoom(soloRoom)
           saveRoom(soloRoom)
           activeRoomId = null
-        } else if (list.length && activeRoomId) {
+        } else if (activeRoomId) {
           const matched = list.find((g) => g.id === activeRoomId)
           if (matched) {
             const nextRoom: RoomState = {
@@ -132,6 +132,11 @@ export default function Matchups() {
               setRule(norm)
               saveRule(norm)
             }
+          } else {
+            const soloRoom: RoomState = { id: null, code: '', name: '个人单排' }
+            setRoom(soloRoom)
+            saveRoom(soloRoom)
+            activeRoomId = null
           }
         }
       }
