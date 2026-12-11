@@ -1,6 +1,7 @@
 import { View, Text, Input, Switch, Image } from '@tarojs/components'
-import Taro from '@tarojs/taro'
+import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useState } from 'react'
+import { api } from '../../lib/api'
 import { t, setLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
@@ -31,6 +32,29 @@ export default function Profile() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [friendsData, setFriendsData] = useState<any>(null)
+  const [friendsLoading, setFriendsLoading] = useState(false)
+  const [friendsErr, setFriendsErr] = useState('')
+  const [friendCodeInput, setFriendCodeInput] = useState('')
+
+  const loadFriends = async () => {
+    const cur = loadAuthSession()
+    if (!cur?.access_token) {
+      setFriendsData(null)
+      setFriendsErr('')
+      return
+    }
+    setFriendsLoading(true)
+    setFriendsErr('')
+    try {
+      const fr = await api.friends()
+      setFriendsData(fr)
+    } catch (e: any) {
+      setFriendsErr(e?.message || (zh ? '好友列表加载失败' : 'Failed to load friends'))
+    } finally {
+      setFriendsLoading(false)
+    }
+  }
 
   useEffect(() => {
     consumeGoogleOAuthCallback().then((res) => {
@@ -42,6 +66,44 @@ export default function Profile() {
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (auth?.access_token) {
+      loadFriends()
+    } else {
+      setFriendsData(null)
+      setFriendsErr('')
+    }
+  }, [auth?.access_token])
+
+  useDidShow(() => {
+    const cur = loadAuthSession()
+    setAuth((prev) => (prev?.access_token === cur?.access_token ? prev : cur))
+    if (cur?.access_token) loadFriends()
+  })
+
+  const handleRequestFriend = async () => {
+    const code = friendCodeInput.trim().replace(/^#/, '')
+    if (!code) return
+    try {
+      const res = await api.requestFriend(code)
+      setFriendCodeInput('')
+      Taro.showToast({ title: res.auto_accepted ? (zh ? '已互加好友' : 'Friend added') : (zh ? '已发送好友申请' : 'Request sent'), icon: 'success' })
+      await loadFriends()
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || (zh ? '添加失败' : 'Failed'), icon: 'none' })
+    }
+  }
+
+  const handleRespondFriend = async (id: number, action: 'accept' | 'decline') => {
+    try {
+      await api.respondFriend(id, action)
+      Taro.showToast({ title: action === 'accept' ? (zh ? '已接受好友' : 'Accepted') : (zh ? '已拒绝' : 'Declined'), icon: 'success' })
+      await loadFriends()
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || (zh ? '操作失败' : 'Failed'), icon: 'none' })
+    }
+  }
 
   const saveName = () => {
     const next = { ...profile, nickname: nameDraft.trim() || (zh ? 'NBA 球迷' : 'NBA Fan') }
@@ -59,6 +121,8 @@ export default function Profile() {
   const handleSignOut = () => {
     signOutAuth()
     setAuth(null)
+    setFriendsData(null)
+    setFriendsErr('')
     Taro.showToast({ title: zh ? '已退出登录' : 'Signed out', icon: 'none' })
   }
 
@@ -99,6 +163,9 @@ export default function Profile() {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'
   const rawNick = auth?.user?.name || profile.nickname
   const displayName = !zh && rawNick === 'NBA 球迷' ? 'NBA Fan' : rawNick
+  const friendsList: any[] = friendsData?.friends || []
+  const incomingReqs: any[] = friendsData?.incoming_requests || []
+  const outgoingReqs: any[] = friendsData?.outgoing_requests || []
 
   return (
     <View className='page'>
@@ -138,6 +205,116 @@ export default function Profile() {
             </View>
           </View>
         </View>
+      </View>
+
+      {/* Prominent My Friends & Friend Code Card */}
+      <View className='pr-section card'>
+        <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+          <View className='row' style={{ alignItems: 'center' }}>
+            <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>
+              👥 {zh ? `我的好友 (${friendsList.length})` : `My Friends (${friendsList.length})`}
+            </Text>
+            {incomingReqs.length > 0 && (
+              <Text className='pr-fr-badge'>
+                {zh ? `${incomingReqs.length} 条新申请` : `${incomingReqs.length} new`}
+              </Text>
+            )}
+          </View>
+          <Text className='blue small' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index?tab=friends' })}>
+            {zh ? '好友 PK ›' : 'Friends PK ›'}
+          </Text>
+        </View>
+
+        {!auth ? (
+          <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', padding: '4px 0' }}>
+            <Text className='dim small' style={{ flex: 1, marginRight: '8px' }}>
+              {zh ? '登录后查看你的好友码、好友列表并邀约房间 PK' : 'Sign in to view your friend code, friends list & room PK'}
+            </Text>
+            <View className='btn sm primary' onClick={startGoogleOAuth}>
+              <Text>{zh ? '去登录' : 'Sign in'}</Text>
+            </View>
+          </View>
+        ) : (
+          <View>
+            <View className='row' style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <Text className='dim small'>
+                {friendsData?.my_friend_code
+                  ? (zh ? `我的好友码: ${friendsData.my_friend_code}` : `My Friend Code: ${friendsData.my_friend_code}`)
+                  : (friendsLoading ? (zh ? '正在加载好友码...' : 'Loading code...') : (zh ? '我的好友码暂不可用' : 'Friend code unavailable'))}
+              </Text>
+              {friendsData?.my_friend_code ? (
+                <Text
+                  className='blue small'
+                  onClick={() => Taro.setClipboardData({ data: friendsData.my_friend_code }).then(() => Taro.showToast({ title: zh ? '已复制好友码' : 'Copied', icon: 'none' })).catch(() => {})}
+                >
+                  {zh ? '复制好友码' : 'Copy Code'}
+                </Text>
+              ) : (
+                <Text className='blue small' onClick={loadFriends}>{zh ? '刷新' : 'Refresh'}</Text>
+              )}
+            </View>
+
+            <View className='row' style={{ gap: '8px', marginBottom: '6px' }}>
+              <Input
+                className='pr-fr-input flex1'
+                placeholder={zh ? '输入对方好友码添加好友' : 'Enter friend code'}
+                value={friendCodeInput}
+                onInput={(e) => setFriendCodeInput(e.detail.value)}
+              />
+              <View className='btn sm primary' onClick={handleRequestFriend}>
+                <Text>{zh ? '加好友' : 'Add'}</Text>
+              </View>
+            </View>
+
+            {friendsErr ? (
+              <View className='row' style={{ justifyContent: 'space-between', padding: '6px 0' }}>
+                <Text className='small' style={{ color: '#F87171' }}>{friendsErr}</Text>
+                <Text className='blue small' onClick={loadFriends}>{zh ? '重试' : 'Retry'}</Text>
+              </View>
+            ) : null}
+
+            {incomingReqs.map((req: any) => (
+              <View key={req.friendship_id} className='pr-fr-row'>
+                <View className='flex1'>
+                  <Text className='bold' style={{ color: '#fff', fontSize: '12px' }}>{req.nickname}</Text>
+                  <Text className='dim small' style={{ display: 'block' }}>{zh ? '请求添加你为好友' : 'Sent friend request'}</Text>
+                </View>
+                <View className='row' style={{ gap: '6px' }}>
+                  <View className='btn sm primary' onClick={() => handleRespondFriend(req.friendship_id, 'accept')}>
+                    <Text>{zh ? '接受' : 'Accept'}</Text>
+                  </View>
+                  <View className='btn sm ghost' onClick={() => handleRespondFriend(req.friendship_id, 'decline')}>
+                    <Text>{zh ? '拒绝' : 'Decline'}</Text>
+                  </View>
+                </View>
+              </View>
+            ))}
+
+            {outgoingReqs.map((req: any) => (
+              <View key={req.friendship_id} className='pr-fr-row'>
+                <Text className='dim small'>{req.nickname} ({req.friend_code})</Text>
+                <Text className='dim small'>{zh ? '等待对方确认' : 'Pending'}</Text>
+              </View>
+            ))}
+
+            {friendsList.length > 0 ? (
+              friendsList.map((fr: any) => (
+                <View key={fr.friendship_id} className='pr-fr-row'>
+                  <Text style={{ color: '#e2e8f0', fontSize: '12px' }}>
+                    🤝 {fr.nickname} <Text className='dim small'>({fr.friend_code})</Text>
+                  </Text>
+                  <Text className='blue small' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index?tab=friends' })}>
+                    {zh ? '去 PK ›' : 'PK ›'}
+                  </Text>
+                </View>
+              ))
+            ) : (!friendsLoading && !friendsErr && incomingReqs.length === 0 && outgoingReqs.length === 0 ? (
+              <Text className='dim small' style={{ display: 'block', padding: '6px 2px 2px' }}>
+                {zh ? '暂无好友 · 复制上方好友码发给朋友，或输入对方好友码添加' : 'No friends yet — share your code above or enter a friend code to add.'}
+              </Text>
+            ) : null)}
+          </View>
+        )}
       </View>
 
       {/* Account Binding (Supabase Google OAuth + Email + WeChat MP + iOS Sign in with Apple) */}
