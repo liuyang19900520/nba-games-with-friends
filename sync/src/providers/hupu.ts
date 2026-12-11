@@ -114,8 +114,12 @@ export class HupuProvider implements DataProvider {
   }
 
   async fetchGames(fromDate: string, toDate: string): Promise<NormalizedGame[]> {
-    const days = dateRange(fromDate, toDate);
-    const games: NormalizedGame[] = [];
+    // Hupu schedule pages are indexed by Beijing date (UTC+8), ~13h ahead of US Eastern.
+    // An ET evening game on `toDate` appears on Hupu's `toDate + 1` Beijing date page.
+    const toPlusOne = new Date(`${toDate}T00:00:00Z`);
+    toPlusOne.setUTCDate(toPlusOne.getUTCDate() + 1);
+    const days = dateRange(fromDate, toPlusOne.toISOString().slice(0, 10));
+    const byId = new Map<string, NormalizedGame>();
 
     for (const day of days) {
       const html = await this.getHtml(`https://nba.hupu.com/games/${day}`);
@@ -156,8 +160,9 @@ export class HupuProvider implements DataProvider {
           ? new Date(`${day}T${timeM[1]}:${timeM[2]}:00+08:00`).toISOString()
           : `${day}T02:00:00Z`;
         const etDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(startIso));
+        if (etDate < fromDate || etDate > toDate) continue;
 
-        games.push({
+        byId.set(gameId, {
           externalId: gameId,
           season: 2027,
           seasonType: 2,
@@ -173,7 +178,7 @@ export class HupuProvider implements DataProvider {
         });
       }
     }
-    return games;
+    return Array.from(byId.values());
   }
 
   async fetchGameDetail(gameExternalId: string): Promise<{ game?: Partial<NormalizedGame>; box: NormalizedPlayerGameStat[] }> {

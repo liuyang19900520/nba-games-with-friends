@@ -1,12 +1,7 @@
 name: Sync NBA Data
 
-# IMPORTANT (GitHub Actions schedule activation):
-# `on.schedule` ONLY fires on the repository's default branch.
-# Currently the repo default branch is `dev` while this workflow lives on `v2`.
-# Activation requires explicit owner approval of ONE of:
-#   Option A (Recommended): Switch GitHub repo default branch from `dev` -> `v2` (Settings -> General -> Default branch).
-#   Option B: Merge a minimal schedule dispatcher workflow onto `dev` that triggers `sync.yml` on ref `v2`.
-#   Option C: Point an external 15-min cron (e.g. Cloudflare Worker / cron-job.org) at `/api/v1/cron/sync` with `CRON_SECRET`.
+# `v2` is now the repository default branch so `on.schedule` runs automatically via GitHub Actions.
+# Manual dispatch supports: live | daily | backfill (default provider: hupu).
 
 on:
   schedule:

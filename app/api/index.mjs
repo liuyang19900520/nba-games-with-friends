@@ -827,8 +827,10 @@ var HupuProvider = class {
     return out;
   }
   async fetchGames(fromDate, toDate) {
-    const days = dateRange(fromDate, toDate);
-    const games2 = [];
+    const toPlusOne = /* @__PURE__ */ new Date(`${toDate}T00:00:00Z`);
+    toPlusOne.setUTCDate(toPlusOne.getUTCDate() + 1);
+    const days = dateRange(fromDate, toPlusOne.toISOString().slice(0, 10));
+    const byId = /* @__PURE__ */ new Map();
     for (const day of days) {
       const html = await this.getHtml(`https://nba.hupu.com/games/${day}`);
       const chunks = html.split('<div class="list_box">').slice(1);
@@ -859,7 +861,8 @@ var HupuProvider = class {
         const timeM = /(\d{2}):(\d{2})/.exec(statusTxt);
         const startIso = timeM ? (/* @__PURE__ */ new Date(`${day}T${timeM[1]}:${timeM[2]}:00+08:00`)).toISOString() : `${day}T02:00:00Z`;
         const etDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(startIso));
-        games2.push({
+        if (etDate < fromDate || etDate > toDate) continue;
+        byId.set(gameId, {
           externalId: gameId,
           season: 2027,
           seasonType: 2,
@@ -875,7 +878,7 @@ var HupuProvider = class {
         });
       }
     }
-    return games2;
+    return Array.from(byId.values());
   }
   async fetchGameDetail(gameExternalId) {
     if (!/^\d+$/.test(gameExternalId)) return { box: [] };
