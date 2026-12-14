@@ -81,10 +81,12 @@ async function main() {
     process.exit(1)
   }
 
+  const projectPath = action === 'cloud' && !fs.existsSync(distWeapp) ? appRoot : distWeapp
+
   const project = new ci.Project({
     appid,
     type: 'miniProgram',
-    projectPath: distWeapp,
+    projectPath,
     privateKeyPath,
     ignores: ['node_modules/**/*', '**/*.LICENSE.txt'],
   })
@@ -98,7 +100,15 @@ async function main() {
   const robot = Number(process.env.WECHAT_ROBOT || 1)
   const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(2, 12)
   const version = (process.env.WECHAT_VERSION || `2.0.${stamp}`).trim()
-  const desc = (process.env.WECHAT_DESC || `CI ${action} ${stamp}`).trim()
+  const desc = (process.env.WECHAT_DESC || `CI ${action} ${stamp}`).trim().replace(/\s+/g, ' ').slice(0, 120)
+
+  const appendSummary = (lines) => {
+    const summaryPath = process.env.GITHUB_STEP_SUMMARY
+    if (!summaryPath) return
+    try {
+      fs.appendFileSync(summaryPath, lines.join('\n') + '\n')
+    } catch (_) {}
+  }
 
   if (action === 'upload') {
     console.log(`[weapp-ci] Uploading ${appid} version=${version} robot=${robot}...`)
@@ -114,6 +124,15 @@ async function main() {
       },
     })
     console.log('[weapp-ci] Upload succeeded:', JSON.stringify(res?.subPackageInfo || res || {}, null, 2))
+    appendSummary([
+      '### ✅ WeChat Mini Program Upload Succeeded',
+      `- **AppID**: \`${appid}\``,
+      `- **Version**: \`${version}\``,
+      `- **Robot**: \`CI Robot ${robot}\``,
+      `- **Description**: ${desc}`,
+      `- **Next step**: Open [mp.weixin.qq.com](https://mp.weixin.qq.com) -> 版本管理 to set as 体验版 or submit for review.`,
+      '',
+    ])
     return
   }
 
@@ -134,6 +153,13 @@ async function main() {
     })
     console.log('[weapp-ci] Preview QR written to:', qrOutput)
     if (res?.subPackageInfo) console.log('[weapp-ci] Package info:', JSON.stringify(res.subPackageInfo, null, 2))
+    appendSummary([
+      '### 📱 WeChat Mini Program Preview QR Generated',
+      `- **AppID**: \`${appid}\``,
+      `- **Description**: ${desc}`,
+      `- **Artifact**: \`weapp-preview-qr\` (\`weapp-preview-qr.jpg\`)`,
+      '',
+    ])
     return
   }
 
@@ -152,6 +178,12 @@ async function main() {
       remoteNpmInstall: false,
     })
     console.log('[weapp-ci] Cloud function uploaded:', JSON.stringify(res || {}, null, 2))
+    appendSummary([
+      '### ☁️ WeChat Cloud Function Deployed',
+      `- **Function**: \`api\``,
+      `- **Cloud Env**: \`${envId}\``,
+      '',
+    ])
   }
 }
 
