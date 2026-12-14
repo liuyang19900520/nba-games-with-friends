@@ -630,6 +630,12 @@ async function getAuthUser(req: Req): Promise<AuthUserRow | null> {
   const nickname = String(meta.full_name || meta.name || (email ? email.split("@")[0] : "NBA 球迷")).slice(0, 60);
   const avatarUrl = meta.avatar_url || meta.picture || null;
 
+  const [existing] = await q(
+    `SELECT id, deleted_at FROM public.users WHERE id = $1::uuid`,
+    [u.id],
+  );
+  if (existing?.deleted_at) return null;
+
   const [savedUser] = await q(
     `INSERT INTO public.users (id, nickname, avatar_url) VALUES ($1::uuid, $2, $3)
      ON CONFLICT (id) DO UPDATE SET nickname = COALESCE(NULLIF(public.users.nickname, 'NBA Fan'), EXCLUDED.nickname),
@@ -766,6 +772,20 @@ async function updateMe(req: Req): Promise<Res> {
     [user.id, nickname, avatarUrl],
   );
   return json(200, { user: { ...user, nickname: saved.nickname, avatar_url: saved.avatar_url, friend_code: saved.friend_code } }, "no-store");
+}
+
+async function deleteMe(req: Req): Promise<Res> {
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  await q(`DELETE FROM public.user_identities WHERE user_id = $1::uuid`, [user.id]);
+  await q(`DELETE FROM public.group_members WHERE user_id = $1::uuid`, [user.id]);
+  await q(`DELETE FROM public.friendships WHERE requester_id = $1::uuid OR addressee_id = $1::uuid`, [user.id]).catch(() => {});
+  await q(`DELETE FROM public.lineups WHERE user_id = $1::uuid`, [user.id]);
+  await q(
+    `UPDATE public.users SET deleted_at = now(), nickname = 'Deleted User', avatar_url = NULL WHERE id = $1::uuid`,
+    [user.id],
+  );
+  return json(200, { ok: true, deleted: true }, "no-store");
 }
 
 async function requireUser(req: Req): Promise<AuthUserRow | Res> {
@@ -1582,6 +1602,7 @@ export async function route(req: Req): Promise<Res> {
 
     if (p === "/api/v1/auth/wechat" && req.method === "POST") return await wechatLogin(req);
     if (p === "/api/v1/me" && req.method === "PUT") return await updateMe(req);
+    if (p === "/api/v1/me" && req.method === "DELETE") return await deleteMe(req);
     if (p === "/api/v1/me") return await getMe(req);
     if (p === "/api/v1/friends" && req.method === "GET") return await getFriends(req);
     if (p === "/api/v1/friends/request" && req.method === "POST") return await requestFriend(req);

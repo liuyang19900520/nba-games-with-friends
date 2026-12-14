@@ -40,6 +40,12 @@ export function saveAuthSession(session: AuthSession | null) {
   } catch (_) {}
 }
 
+export function isCapacitorIOS(): boolean {
+  if (typeof window === 'undefined') return false
+  const cap = (window as any).Capacitor
+  return Boolean(cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'ios')
+}
+
 export function startGoogleOAuth() {
   if (!isH5()) {
     Taro.redirectTo({ url: '/pages/more/index' })
@@ -50,9 +56,9 @@ export function startGoogleOAuth() {
   window.location.href = url
 }
 
-/** Platform-aware sign-in entry: Google OAuth on H5, Profile Email login on WeChat Mini Program */
+/** Platform-aware sign-in entry: Google OAuth on Web H5, Profile (Apple/WeChat/Email) on iOS & WeChat Mini Program */
 export function promptSignIn() {
-  if (IS_WEAPP || !isH5()) {
+  if (IS_WEAPP || isCapacitorIOS() || !isH5()) {
     Taro.redirectTo({ url: '/pages/more/index' })
     return
   }
@@ -253,6 +259,49 @@ export async function signInWithWeChat(nickname?: string): Promise<{ session?: A
     return { session, bound: !!data.bound }
   } catch (e: any) {
     return { error: e?.errMsg || e?.message || '微信登录网络异常' }
+  }
+}
+
+export async function signInWithApple(): Promise<{ session?: AuthSession; error?: string }> {
+  if (typeof window === 'undefined') {
+    return { error: '请在 iOS App 中使用 Apple 登录' }
+  }
+  const plugin = (window as any).Capacitor?.Plugins?.SignInWithApple
+  if (!plugin?.authorize) {
+    return { error: '当前环境不支持原生 Apple 登录' }
+  }
+  try {
+    const res = await plugin.authorize({
+      clientId: 'com.liuyang19900520.nbagames',
+      redirectURI: 'https://nba-v2.vercel.app',
+      scopes: 'email name',
+    })
+    const idToken = res?.response?.identityToken
+    if (!idToken) {
+      return { error: '未获取到 Apple 身份凭证' }
+    }
+    const { ok, data } = await authPost('/auth/v1/token?grant_type=id_token', {
+      provider: 'apple',
+      id_token: idToken,
+    })
+    if (!ok || !data?.access_token) {
+      return { error: data?.error_description || data?.msg || data?.error?.message || 'Apple 登录失败' }
+    }
+    const given = res?.response?.givenName || ''
+    const family = res?.response?.familyName || ''
+    const appleName = `${given} ${family}`.trim()
+    const session = toAuthSession(data.access_token, data.user, 'apple')
+    if (appleName && (!session.user.name || session.user.name === 'NBA 球迷')) {
+      session.user.name = appleName
+    }
+    saveAuthSession(session)
+    return { session }
+  } catch (e: any) {
+    const msg = String(e?.message || e || '')
+    if (msg.includes('1001') || msg.toLowerCase().includes('cancel')) {
+      return {}
+    }
+    return { error: msg || 'Apple 登录失败' }
   }
 }
 

@@ -5,7 +5,7 @@ import { api } from '../../lib/api'
 import { t, setLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
-  AuthSession, IS_WEAPP, loadAuthSession, startGoogleOAuth, signInWithWeChat,
+  AuthSession, IS_WEAPP, isCapacitorIOS, loadAuthSession, startGoogleOAuth, signInWithWeChat, signInWithApple,
   consumeGoogleOAuthCallback, signInWithEmail, signUpWithEmail, signOutAuth, isSuperAdmin, updateLocalAuthUser,
 } from '../../lib/supabaseAuth'
 import BottomNav from '../../components/BottomNav'
@@ -165,6 +165,50 @@ export default function Profile() {
     Taro.showToast({ title: zh ? '已退出登录' : 'Signed out', icon: 'none' })
   }
 
+  const handleAppleAuth = async () => {
+    if (authBusy) return
+    setAuthBusy(true)
+    try {
+      const res = await signInWithApple()
+      if (res.session) {
+        setAuth(res.session)
+        setEmailOpen(false)
+        Taro.showToast({ title: zh ? 'Apple 登录成功' : 'Signed in with Apple', icon: 'success' })
+      } else if (res.error) {
+        Taro.showToast({ title: res.error, icon: 'none', duration: 3500 })
+      }
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handleDeleteAccount = async () => {
+    if (!auth || authBusy) return
+    const confirm = await Taro.showModal({
+      title: zh ? '确认注销账号？' : 'Delete Account?',
+      content: zh
+        ? '注销后将立即清除你的账号、阵容、房间成员及好友记录，且不可恢复。'
+        : 'This will permanently delete your account, lineups, rooms, and friends data. This cannot be undone.',
+      confirmText: zh ? '确认注销' : 'Delete',
+      confirmColor: '#EF4444',
+      cancelText: zh ? '取消' : 'Cancel',
+    })
+    if (!confirm.confirm) return
+    setAuthBusy(true)
+    try {
+      await api.deleteAccount()
+      signOutAuth()
+      setAuth(null)
+      setFriendsData(null)
+      setFriendsErr('')
+      Taro.showToast({ title: zh ? '账号已注销' : 'Account deleted', icon: 'success' })
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || (zh ? '注销失败，请稍后重试' : 'Failed to delete account'), icon: 'none', duration: 3000 })
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const handleEmailAuth = async (isSignUp: boolean) => {
     if (authBusy) return
     if (!email.trim() || password.length < 6) {
@@ -199,6 +243,7 @@ export default function Profile() {
     }
   }
 
+  const isIOSApp = isCapacitorIOS()
   const tz = safeTimeZone()
   const rawNick = auth?.user?.name || profile.nickname
   const displayName = !zh && rawNick === 'NBA 球迷' ? 'NBA Fan' : rawNick
@@ -273,8 +318,11 @@ export default function Profile() {
             <Text className='dim small' style={{ flex: 1, marginRight: '8px' }}>
               {zh ? '登录后查看你的好友码、好友列表并邀约房间 PK' : 'Sign in to view your friend code, friends list & room PK'}
             </Text>
-            <View className={'btn sm ' + (IS_WEAPP ? 'wechat' : 'primary')} onClick={() => (IS_WEAPP ? handleWeChatAuth() : startGoogleOAuth())}>
-              <Text>{authBusy ? '...' : (zh ? (IS_WEAPP ? '微信登录' : '去登录') : 'Sign in')}</Text>
+            <View
+              className={'btn sm ' + (IS_WEAPP ? 'wechat' : 'primary')}
+              onClick={() => (IS_WEAPP ? handleWeChatAuth() : isIOSApp ? handleAppleAuth() : startGoogleOAuth())}
+            >
+              <Text>{authBusy ? '...' : (zh ? (IS_WEAPP ? '微信登录' : isIOSApp ? 'Apple 登录' : '去登录') : (isIOSApp ? 'Sign in with Apple' : 'Sign in'))}</Text>
             </View>
           </View>
         ) : (
@@ -380,6 +428,17 @@ export default function Profile() {
               </View>
             )}
           </>
+        ) : isIOSApp ? (
+          <View className='pr-row' onClick={() => (auth ? handleSignOut() : handleAppleAuth())}>
+            <Text className='pr-row-l'>{zh ? 'Apple 登录' : 'Sign in with Apple'}</Text>
+            {auth ? (
+              <Text className='orange small'>{zh ? '已登录 · 点击退出' : 'Signed in · Sign out'}</Text>
+            ) : (
+              <View className='btn sm primary' style={{ background: '#000', borderColor: '#334155' }}>
+                <Text>{authBusy ? '...' : (zh ? '通过 Apple 登录' : 'Sign in with Apple')}</Text>
+              </View>
+            )}
+          </View>
         ) : (
           <View className='pr-row' onClick={() => (auth ? handleSignOut() : startGoogleOAuth())}>
             <Text className='pr-row-l'>Google (Supabase Auth)</Text>
@@ -476,6 +535,28 @@ export default function Profile() {
           <Text className='pr-row-l'>{zh ? '数据模式' : 'Data Source'}</Text>
           <Text className='dim small'>{process.env.TARO_APP_API_MODE === 'mock' ? (zh ? '离线演示' : 'Mock') : (zh ? '实时接口' : 'Live API')}</Text>
         </View>
+        <View
+          className='pr-row'
+          onClick={() => {
+            const url = 'https://nba-v2.vercel.app/privacy.html'
+            if (!IS_WEAPP && typeof window !== 'undefined') window.open(url, '_blank')
+            else Taro.setClipboardData({ data: url }).then(() => Taro.showToast({ title: zh ? '已复制隐私政策链接' : 'Privacy URL copied', icon: 'none' })).catch(() => {})
+          }}
+        >
+          <Text className='pr-row-l'>{zh ? '隐私政策' : 'Privacy Policy'}</Text>
+          <Text className='blue small'>{zh ? '查看 ›' : 'View ›'}</Text>
+        </View>
+        <View
+          className='pr-row'
+          onClick={() => {
+            const url = 'https://nba-v2.vercel.app/support.html'
+            if (!IS_WEAPP && typeof window !== 'undefined') window.open(url, '_blank')
+            else Taro.setClipboardData({ data: url }).then(() => Taro.showToast({ title: zh ? '已复制支持页链接' : 'Support URL copied', icon: 'none' })).catch(() => {})
+          }}
+        >
+          <Text className='pr-row-l'>{zh ? '技术支持' : 'Support'}</Text>
+          <Text className='blue small'>{zh ? '查看 ›' : 'View ›'}</Text>
+        </View>
         <View className='pr-row'>
           <Text className='pr-row-l' style={{ color: '#F87171' }}>{zh ? '清除本地缓存' : 'Clear Local Cache'}</Text>
           <Text
@@ -488,6 +569,12 @@ export default function Profile() {
             {zh ? '执行 ›' : 'Clear ›'}
           </Text>
         </View>
+        {auth && (
+          <View className='pr-row' onClick={handleDeleteAccount}>
+            <Text className='pr-row-l' style={{ color: '#EF4444' }}>{zh ? '注销账号' : 'Delete Account'}</Text>
+            <Text className='small' style={{ color: '#EF4444' }}>{authBusy ? '...' : (zh ? '永久删除 ›' : 'Delete ›')}</Text>
+          </View>
+        )}
       </View>
 
       <View className='dim foot'>{t('about')} · v2</View>

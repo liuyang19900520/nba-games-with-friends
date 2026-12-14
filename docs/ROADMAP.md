@@ -101,17 +101,16 @@
 
 ## 六、后续阶段（Web 稳定之后）
 
-### Phase 3 — iOS
-- Capacitor 壳工程包装 Web（已确认方案 A）。
-- Sign in with Apple（Supabase Apple provider）。
-- 账号注销（`users.deleted_at` 软删除接口 + 入口，App Store 审核硬性要求）。
-- 隐私政策 / 支持页面；TestFlight → App Store（需你的 Apple Developer 账号与 Xcode 签名）。
+### Phase 3 — iOS (`MVB&Kings`, `com.liuyang19900520.nbagames`)
+- ✅ Capacitor 壳工程包装 Web（`mobile/`，方案 A）+ 1024×1024 App Icon & 2732×2732 启动图。
+- ✅ Sign in with Apple（原生 Capacitor 插件 + Supabase Apple Provider）。
+- ✅ 账号注销（`DELETE /api/v1/me` 软删除接口 + Profile 入口）。
+- ✅ 隐私政策 / 支持页面（`/privacy.html`、`/support.html`）+ GitHub Actions `ios-ci.yml` 自动云端签名上传 TestFlight。
 
 ### Phase 4 — 微信小程序
-- `POST /api/v1/auth/wechat`（`wx.login` code 换 openid/unionid，对接 `user_identities`）。
-- 合法域名或云开发代理模式；保持主包 < 2MB。
-- 分享卡片、订阅消息（开赛提醒，`push_targets` 表已预留）。
-- 微信后台域名配置与提审（需你操作）。
+- ✅ `POST /api/v1/auth/wechat`（`wx.login` code 换 openid，对接 `user_identities`）。
+- ✅ CloudBase 原生云函数代理 + `weapp-ci.yml` 推送 `v2` 自动构建上传体验版 + 云函数部署（主包 < 2MB）。
+- ⏳ 分享卡片、订阅消息（开赛提醒，`push_targets` 表已预留）与正式提审。
 
 ### Phase 5 — AI（最后）
 - AI 选阵 / 赛前分析（前端已有 `aiLineup.ts` 规则型雏形，真正接 LLM 放最后）。

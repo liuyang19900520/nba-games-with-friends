@@ -1,0 +1,122 @@
+name: iOS TestFlight CI/CD (Capacitor)
+
+on:
+  push:
+    branches: [v2]
+    paths:
+      - 'app/**'
+      - '!app/api/**'
+      - '!app/tests/**'
+      - '!app/**/*.md'
+      - 'mobile/**'
+      - '.github/workflows/ios-ci.yml'
+  workflow_dispatch:
+    inputs:
+      marketing_version:
+        description: 'iOS Marketing Version (e.g. 2.0.0)'
+        required: false
+        default: '2.0.0'
+        type: string
+      upload_testflight:
+        description: 'Upload signed build to App Store Connect / TestFlight'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-cd:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            mobile/package-lock.json
+
+      - name: Install & build H5 bundle for iOS
+        working-directory: app
+        env:
+          TARO_APP_API_BASE: https://nba-v2.vercel.app
+          TARO_APP_STATIC_BASE: https://nba-v2.vercel.app
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build:h5
+
+      - name: Install mobile dependencies & prepare Capacitor iOS project (with icon & splash)
+        working-directory: mobile
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '2.0.0' }}
+          IOS_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          npm ci
+          npm run ios:prepare
+          test -d ios/App/App/Assets.xcassets/AppIcon.appiconset
+          ls -la ios/App/App/Assets.xcassets/AppIcon.appiconset
+
+      - name: Archive iOS app (MVB&Kings)
+        working-directory: mobile/ios/App
+        run: |
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/MVBKings.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            MARKETING_VERSION="${{ inputs.marketing_version || '2.0.0' }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            archive
+
+      - name: Export & Upload to TestFlight (Cloud Signing via App Store Connect API)
+        if: ${{ github.event_name == 'push' || inputs.upload_testflight }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          if [ -z "$ASC_PRIVATE_KEY" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "ERROR: Missing one of APPLE_TEAM_ID / ASC_ISSUER_ID / ASC_KEY_ID / ASC_PRIVATE_KEY secrets."
+            exit 1
+          fi
+
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          sed "s/3T7MJA53W9/${APPLE_TEAM_ID}/g" mobile/ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MVBKings.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          rm -f "$KEY_PATH"
+
+          {
+            echo "### 🍎 iOS TestFlight Upload Succeeded"
+            echo "- **App**: \`MVB&Kings\` (\`com.liuyang19900520.nbagames\`)"
+            echo "- **Version**: \`${{ inputs.marketing_version || '2.0.0' }} (${{ github.run_number }})\`"
+            echo "- **Commit**: \`${GITHUB_SHA::7}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
