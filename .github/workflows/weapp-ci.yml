@@ -1,10 +1,12 @@
-name: WeChat Mini Program CI/CD (miniprogram-ci)
+name: WeChat Mini Program CI/CD (miniprogram-ci + CloudBase)
 
 on:
   push:
     branches: [v2]
     paths:
       - 'app/**'
+      - 'api/**'
+      - 'build.mjs'
       - '!app/api/**'
       - '!app/tests/**'
       - '!app/**/*.md'
@@ -12,17 +14,17 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'WeChat CI action (upload = 体验版上传, preview = 预览二维码, cloud = 上传云函数, upload_and_cloud = 上传体验版+云函数)'
+        description: 'WeChat CI action (upload = 体验版上传, preview = 预览二维码, cloud = 部署云函数 api, upload_and_cloud = 上传体验版+部署云函数)'
         required: true
-        default: 'upload'
+        default: 'upload_and_cloud'
         type: choice
         options:
+          - upload_and_cloud
           - upload
           - preview
           - cloud
-          - upload_and_cloud
       api_mode:
-        description: 'API transport mode (cloud = 免ICP域名云函数代理, request = 直连HTTPS)'
+        description: 'API transport mode (cloud = 免ICP域名云函数, request = 直连HTTPS)'
         required: true
         default: 'cloud'
         type: choice
@@ -50,9 +52,6 @@ concurrency:
 jobs:
   weapp-cd:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,7 +75,7 @@ jobs:
           fi
 
           SHORT_SHA="$(git rev-parse --short HEAD)"
-          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          COMMIT_MSG="$(git log -1 --pretty=%s | tr '\r\n' ' ')"
 
           if [ -z "$VERSION" ]; then
             VERSION="2.0.${{ github.run_number }}"
@@ -85,10 +84,18 @@ jobs:
             DESC="[v2@${SHORT_SHA}] ${COMMIT_MSG}"
           fi
 
-          CLOUD_CHANGED="false"
+          DEPLOY_WEAPP="false"
+          DEPLOY_CLOUD="false"
+          if [ "$ACTION" = "upload" ] || [ "$ACTION" = "preview" ] || [ "$ACTION" = "upload_and_cloud" ]; then
+            DEPLOY_WEAPP="true"
+          fi
+          if [ "$ACTION" = "cloud" ] || [ "$ACTION" = "upload_and_cloud" ]; then
+            DEPLOY_CLOUD="true"
+          fi
           if [ "$EVENT" = "push" ]; then
-            if git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -q '^app/cloudfunctions/'; then
-              CLOUD_CHANGED="true"
+            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+            if echo "$CHANGED" | grep -qE '^(api/|build\.mjs|app/cloudfunctions/|app/cloudbaserc\.json)'; then
+              DEPLOY_CLOUD="true"
             fi
           fi
 
@@ -96,7 +103,8 @@ jobs:
           echo "api_mode=$API_MODE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "desc=$DESC" >> "$GITHUB_OUTPUT"
-          echo "cloud_changed=$CLOUD_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "deploy_weapp=$DEPLOY_WEAPP" >> "$GITHUB_OUTPUT"
+          echo "deploy_cloud=$DEPLOY_CLOUD" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -104,22 +112,76 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
+      - name: Build native CloudBase api bundle (Scheme A)
+        if: ${{ steps.meta.outputs.deploy_cloud == 'true' }}
+        run: |
+          npm install --no-package-lock
+          npm run build
+
+      - name: Deploy & verify CloudBase function (api)
+        if: ${{ steps.meta.outputs.deploy_cloud == 'true' }}
+        env:
+          WECHAT_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
+          WECHAT_CLOUDBASE_API_KEY: ${{ secrets.WECHAT_CLOUDBASE_API_KEY }}
+          WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
+          WECHAT_APPSECRET: ${{ secrets.WECHAT_APPSECRET }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$WECHAT_CLOUD_ENV" ] || [ -z "$WECHAT_CLOUDBASE_API_KEY" ]; then
+            echo "ERROR: Missing WECHAT_CLOUD_ENV or WECHAT_CLOUDBASE_API_KEY secret."
+            exit 1
+          fi
+          npm i -g @cloudbase/cli
+          tcb login --cloudbase-api-key "$WECHAT_CLOUDBASE_API_KEY" -e "$WECHAT_CLOUD_ENV" --intl false
+
+          TMP_CFG=$(mktemp /tmp/cloudbaserc-XXXXXX.json)
+          trap 'rm -f "$TMP_CFG"' EXIT
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("app/cloudbaserc.json", "utf8"));
+            cfg.envId = process.env.WECHAT_CLOUD_ENV;
+            cfg.functions[0].envVariables = {
+              DATABASE_URL: process.env.DATABASE_URL || "",
+              WECHAT_APPID: process.env.WECHAT_APPID || "wxd1f487978b59e764",
+              WECHAT_APPSECRET: process.env.WECHAT_APPSECRET || "",
+            };
+            fs.writeFileSync(process.argv[1], JSON.stringify(cfg, null, 2), { mode: 0o600 });
+          ' "$TMP_CFG"
+
+          tcb fn deploy api -e "$WECHAT_CLOUD_ENV" --cwd app --config-file "$TMP_CFG" --force --yes
+          tcb config update fn api -e "$WECHAT_CLOUD_ENV" --cwd app --config-file "$TMP_CFG" --yes
+
+          OUT=$(tcb fn invoke api -e "$WECHAT_CLOUD_ENV" --params '{"method":"GET","path":"/api/v1/health"}')
+          echo "$OUT"
+          echo "$OUT" | grep -q '"db":"ok"'
+          {
+            echo "### ☁️ CloudBase Function \`api\` Deployed & Verified"
+            echo "- **Env**: \`$WECHAT_CLOUD_ENV\`"
+            echo "- **Health Check**: \`/api/v1/health\` -> \`db: ok\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install app dependencies
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         run: npm ci
 
       - name: Typecheck
-        if: ${{ steps.meta.outputs.action != 'cloud' }}
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         run: npm run typecheck
 
       - name: Build WeChat Mini Program (${{ steps.meta.outputs.api_mode }})
-        if: ${{ steps.meta.outputs.action != 'cloud' }}
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         env:
           TARO_APP_API_MODE: ${{ steps.meta.outputs.api_mode }}
           TARO_APP_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
         run: npm run build:weapp
 
       - name: Check weapp main package < 2MB
-        if: ${{ steps.meta.outputs.action != 'cloud' }}
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         run: |
           test -f dist/weapp/app.json
           bytes=$(find dist/weapp -type f ! -name '*.LICENSE.txt' -printf '%s\n' | awk '{s+=$1} END {print s}')
@@ -129,10 +191,13 @@ jobs:
           test "$bytes" -lt 2097152
 
       - name: Install miniprogram-ci
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         run: npm install --no-save miniprogram-ci
 
       - name: Run WeChat miniprogram-ci (upload / preview)
-        if: ${{ steps.meta.outputs.action == 'upload' || steps.meta.outputs.action == 'upload_and_cloud' || steps.meta.outputs.action == 'preview' }}
+        if: ${{ steps.meta.outputs.deploy_weapp == 'true' }}
+        working-directory: app
         env:
           WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
           WECHAT_PRIVATE_KEY: ${{ secrets.WECHAT_PRIVATE_KEY }}
@@ -146,24 +211,6 @@ jobs:
           else
             node scripts/weapp-ci.mjs upload
           fi
-
-      - name: Deploy WeChat Cloud Function (api)
-        if: ${{ steps.meta.outputs.action == 'cloud' || steps.meta.outputs.action == 'upload_and_cloud' || (github.event_name == 'push' && steps.meta.outputs.cloud_changed == 'true') }}
-        env:
-          WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
-          WECHAT_PRIVATE_KEY: ${{ secrets.WECHAT_PRIVATE_KEY }}
-          WECHAT_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
-        run: |
-          if [ -z "$WECHAT_CLOUD_ENV" ]; then
-            if [ "${{ steps.meta.outputs.action }}" = "cloud" ] || [ "${{ steps.meta.outputs.action }}" = "upload_and_cloud" ]; then
-              echo "ERROR: Missing GitHub Secret WECHAT_CLOUD_ENV."
-              exit 1
-            fi
-            echo "⚠️ Skipping auto cloud function deploy because WECHAT_CLOUD_ENV secret is not configured yet."
-            echo "> ⚠️ **Cloud Function Auto-Deploy Skipped**: Set GitHub Secret \`WECHAT_CLOUD_ENV\` to enable automatic deployment of \`cloudfunctions/api\`." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          node scripts/weapp-ci.mjs cloud
 
       - name: Upload Preview QR Artifact
         if: ${{ steps.meta.outputs.action == 'preview' }}
