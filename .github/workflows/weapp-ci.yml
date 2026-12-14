@@ -152,7 +152,7 @@ jobs:
           tcb fn deploy api -e "$WECHAT_CLOUD_ENV" --cwd app --config-file "$TMP_CFG" --force --yes
           tcb config update fn api -e "$WECHAT_CLOUD_ENV" --cwd app --config-file "$TMP_CFG" --yes
 
-          OUT=$(tcb fn invoke api -e "$WECHAT_CLOUD_ENV" --params '{"method":"GET","path":"/api/v1/health"}')
+          OUT=$(tcb fn invoke api -e "$WECHAT_CLOUD_ENV" --cwd app --params '{"method":"GET","path":"/api/v1/health"}')
           echo "$OUT"
           echo "$OUT" | grep -q '"db":"ok"'
           {
