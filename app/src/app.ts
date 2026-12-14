@@ -13,6 +13,13 @@ function App({ children }: PropsWithChildren<any>) {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
+      const cap = (window as any).Capacitor
+      if (cap?.isNativePlatform?.() && cap?.Plugins?.StatusBar) {
+        try {
+          cap.Plugins.StatusBar.setStyle({ style: 'DARK' }).catch?.(() => {})
+          cap.Plugins.StatusBar.setOverlaysWebView({ overlay: true }).catch?.(() => {})
+        } catch (_) {}
+      }
       const searchParams = new URLSearchParams(window.location.search)
       const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : ''
       const hashParams = new URLSearchParams(hashQuery)

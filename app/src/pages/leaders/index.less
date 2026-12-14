@@ -1,7 +1,7 @@
 @import '../../theme.less';
 .lead-page { padding-bottom: 0; }
 .filter { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid @line; }
-.lead-body { display: flex; height: calc(100vh - 48px - 96px); }
+.lead-body { display: flex; height: calc(100dvh - 48px - 96px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
 .side { width: 84px; height: 100%; background: rgba(13,18,29,.9); border-right: 1px solid @line; }
 .side-i { padding: 12px 8px; font-size: 12px; color: @dim; border-left: 3px solid transparent; }
 .side-i.on { color: @blue; border-left-color: @blue; background: rgba(110,226,245,.08); font-weight: 600; }

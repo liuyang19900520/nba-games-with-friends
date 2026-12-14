@@ -31,5 +31,5 @@
 
 @import '../leaders/index.less';
 .league-players { padding-bottom: 0; }
-.league-players .lead-body { height: calc(100vh - 48px - 68px - 44px); }
+.league-players .lead-body { height: calc(100dvh - 48px - 68px - 44px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
 

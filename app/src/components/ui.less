@@ -24,7 +24,7 @@
 
 // Tabs & iOS-style Segmented Control
 .tabs { white-space: nowrap; background: @dark; border-bottom: 1px solid @line; width: 100%; }
-.tabs.sticky { position: sticky; top: 0; z-index: 10; background: rgba(9, 13, 22, 0.92); backdrop-filter: blur(12px); }
+.tabs.sticky { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 10; background: rgba(9, 13, 22, 0.94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .tab { display: inline-flex; align-items: center; height: 44px; padding: 0 16px; font-size: 14px; font-weight: 500; color: @dim; position: relative; }
 .tab.on { color: #fff; font-weight: 700; }
 .tab.on::after { content: ''; position: absolute; left: 22%; right: 22%; bottom: 0; height: 2.5px; border-radius: 2px; background: @blue; }

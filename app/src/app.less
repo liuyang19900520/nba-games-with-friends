@@ -1,4 +1,32 @@
 @import './theme.less';
+html, body, page, #app, .taro_router, .taro_page {
+  background: @dark !important;
+  background-color: @dark !important;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  color-scheme: dark;
+  overscroll-behavior-y: none;
+}
+/* Cap Taro rem scaling on iPad / desktop so UI stays crisp instead of 2x oversized */
+@media (min-width: 540px) {
+  html { font-size: 24px !important; }
+}
+/* Translucent dark shield behind iOS Dynamic Island / status bar (0px height on Web/WeChat) */
+body::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top, 0px);
+  background: rgba(9, 13, 22, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 90;
+  pointer-events: none;
+}
 page, body {
   background: @dark;
   color: @text;
@@ -9,9 +37,19 @@ page, body {
 }
 .page {
   min-height: 100vh;
+  min-height: 100dvh;
   background: @dark;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   padding-bottom: 20px;
   box-sizing: border-box;
+  overflow-x: hidden;
+}
+/* Prevent first-child margin-top (e.g. .pr-hero) from collapsing out of .page */
+.page::before {
+  content: '';
+  display: table;
 }
 .dim { color: @dim; }
 .blue { color: @blue; }

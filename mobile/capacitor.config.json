@@ -2,22 +2,24 @@
   "appId": "com.liuyang19900520.nbagames",
   "appName": "MVB&Kings",
   "webDir": "../app/dist/h5",
+  "backgroundColor": "#090D16",
   "ios": {
-    "contentInset": "automatic",
-    "backgroundColor": "#0B1220",
+    "contentInset": "never",
+    "backgroundColor": "#090D16",
     "preferredContentMode": "mobile",
     "scheme": "MVBKings"
   },
   "plugins": {
     "SplashScreen": {
-      "launchShowDuration": 1200,
+      "launchShowDuration": 1000,
       "launchAutoHide": true,
       "backgroundColor": "#1D314A",
       "showSpinner": false
     },
     "StatusBar": {
       "style": "DARK",
-      "backgroundColor": "#0B1220"
+      "backgroundColor": "#090D16",
+      "overlaysWebView": true
     }
   }
 }
