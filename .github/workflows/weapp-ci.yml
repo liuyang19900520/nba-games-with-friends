@@ -123,6 +123,7 @@ jobs:
         env:
           WECHAT_CLOUD_ENV: ${{ secrets.WECHAT_CLOUD_ENV }}
           WECHAT_CLOUDBASE_API_KEY: ${{ secrets.WECHAT_CLOUDBASE_API_KEY }}
+          CLOUDBASE_API_KEY: ${{ secrets.WECHAT_CLOUDBASE_API_KEY }}
           WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
           WECHAT_APPSECRET: ${{ secrets.WECHAT_APPSECRET }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -132,7 +133,7 @@ jobs:
             exit 1
           fi
           npm i -g @cloudbase/cli
-          tcb login --cloudbase-api-key "$WECHAT_CLOUDBASE_API_KEY" -e "$WECHAT_CLOUD_ENV" --intl false
+          tcb login --cloudbase-api-key "$WECHAT_CLOUDBASE_API_KEY" -e "$WECHAT_CLOUD_ENV" --cwd app --intl false
 
           TMP_CFG=$(mktemp /tmp/cloudbaserc-XXXXXX.json)
           trap 'rm -f "$TMP_CFG"' EXIT
