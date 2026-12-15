@@ -26,7 +26,7 @@ if (!fs.existsSync(iosDir)) {
 }
 
 // Generate all iOS AppIcon and Splash sizes from mobile/assets/icon.png & splash.png
-run('npx capacitor-assets generate --ios --assetPath assets --iconBackgroundColor "#1D314A" --splashBackgroundColor "#1D314A"');
+run('npx capacitor-assets generate --ios --assetPath assets --iconBackgroundColor "#152137" --splashBackgroundColor "#152137"');
 
 // Sync web assets & Capacitor plugins (including SignInWithApple, StatusBar, SplashScreen)
 run('npx cap sync ios');
@@ -77,19 +77,19 @@ infoPlist = infoPlist.replace(
 fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
 console.log('Patched Info.plist (Dark UIUserInterfaceStyle, LightContent status bar, Portrait iPhone, DisplayName).');
 
-// 3. Patch LaunchScreen.storyboard: replace white systemBackgroundColor with #1D314A matching splash.png
+// 3. Patch LaunchScreen.storyboard: replace white systemBackgroundColor with #152137 matching splash.png
 if (fs.existsSync(launchStoryboardPath)) {
   let sb = fs.readFileSync(launchStoryboardPath, 'utf8');
   sb = sb.replace(
     /<color key="backgroundColor" systemColor="systemBackgroundColor"\/>/g,
-    '<color key="backgroundColor" red="0.1137254902" green="0.1921568627" blue="0.2901960784" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
+    '<color key="backgroundColor" red="0.0823529412" green="0.1294117647" blue="0.2156862745" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
   );
   sb = sb.replace(
     /<color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"\/>/g,
-    '<color red="0.1137254902" green="0.1921568627" blue="0.2901960784" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
+    '<color red="0.0823529412" green="0.1294117647" blue="0.2156862745" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
   );
   fs.writeFileSync(launchStoryboardPath, sb, 'utf8');
-  console.log('Patched LaunchScreen.storyboard background color to #1D314A.');
+  console.log('Patched LaunchScreen.storyboard background color to #152137.');
 }
 
 // 4. Patch AppDelegate.swift: paint UIWindow & rootViewController background #090D16 to guarantee zero white borders
