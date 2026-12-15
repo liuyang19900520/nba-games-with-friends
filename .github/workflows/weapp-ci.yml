@@ -2,7 +2,7 @@ name: WeChat Mini Program CI/CD (miniprogram-ci + CloudBase)
 
 on:
   push:
-    branches: [v2]
+    branches: [develop]
     paths:
       - 'app/**'
       - 'api/**'
@@ -81,7 +81,7 @@ jobs:
             VERSION="2.0.${{ github.run_number }}"
           fi
           if [ -z "$DESC" ]; then
-            DESC="[v2@${SHORT_SHA}] ${COMMIT_MSG}"
+            DESC="[develop@${SHORT_SHA}] ${COMMIT_MSG}"
           fi
 
           DEPLOY_WEAPP="false"

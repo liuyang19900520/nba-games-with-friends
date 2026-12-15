@@ -1,6 +1,6 @@
 name: Sync NBA Data
 
-# `v2` is now the repository default branch so `on.schedule` runs automatically via GitHub Actions.
+# `develop` is now the repository default branch so `on.schedule` runs automatically via GitHub Actions.
 # Manual dispatch supports: live | daily | backfill (default provider: hupu).
 
 on:

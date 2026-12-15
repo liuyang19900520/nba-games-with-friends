@@ -1,6 +1,6 @@
 # NBA v2 (redo) — ESPN data app, WeChat mini program + H5
 
-> v1 is preserved at tag `legacy-v1` / branch `dev` (see LEGACY.md). This branch (`v2`) is the redo.
+> v1 is preserved at tag `legacy-v1` (see LEGACY.md). This branch (`develop`, renamed from `v2`) is the long-term development and production branch.
 
 ## Architecture
 ```
@@ -22,9 +22,9 @@ npm run build:weapp       # app/dist/weapp → open app/ in WeChat DevTools
 # backend (optional): npm ci && npm run pglite & && npm run local   → http://127.0.0.1:8787
 ```
 ## CI/CD
-- GitHub Actions `ci.yml`: on PRs and pushes to `v2` → typecheck, H5 build (mock), weapp compile, main package < 2MB, H5 artifact.
-- Vercel project **nba-v2** (root `app/`): push to `v2` → production deploy; any other branch / PR → preview URL.
-- Rule: verify the preview before merging to `v2`.
+- GitHub Actions `ci.yml`: on PRs and pushes to `develop` → typecheck, H5 build (mock), weapp compile, main package < 2MB, H5 artifact.
+- Vercel project **nba-v2** (root `app/`): push to `develop` → production deploy; any other branch / PR → preview URL.
+- Rule: verify the preview before merging to `develop`.
 
 ## Docs
 `docs/API-CONTRACT.md` · `docs/backend.md` (API/Lambda/deploy/cost) · `docs/sync.md` · `docs/nba-v2-schema-final-test.md` · `docs/nba-espn-mapping.md` · `docs/nba-data-gap.md` · `docs/hupu-ui-notes.md` · `docs/hupu-vs-espn.md` · `app/README.md`

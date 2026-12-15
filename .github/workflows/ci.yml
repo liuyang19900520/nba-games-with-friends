@@ -1,8 +1,8 @@
-name: CI (v2)
+name: CI (develop)
 on:
   pull_request:
   push:
-    branches: [v2]
+    branches: [develop]
 permissions:
   contents: read
 concurrency:
