@@ -32,12 +32,14 @@ concurrency:
 
 jobs:
   ios-cd:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Xcode 26+ SDK
-        run: xcodebuild -version
+      - name: Verify Xcode 27+ & iOS 27+ SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
 
       - uses: actions/setup-node@v4
         with:
@@ -82,6 +84,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
             MARKETING_VERSION="${{ inputs.marketing_version || '2.0.0' }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive

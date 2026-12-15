@@ -25,6 +25,21 @@ if (!fs.existsSync(iosDir)) {
   run('npx cap add ios');
 }
 
+// 0. Bump Podfile deployment target to iOS 15.0 (satisfies ITMS-90068 / April 2027 requirement) BEFORE cap sync / pod install
+const podfilePath = path.join(iosDir, 'App', 'Podfile');
+if (fs.existsSync(podfilePath)) {
+  let podfile = fs.readFileSync(podfilePath, 'utf8');
+  podfile = podfile.replace(/platform :ios,\s*'[^']+'/, "platform :ios, '15.0'");
+  if (!podfile.includes("IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'")) {
+    podfile = podfile.replace(
+      'assertDeploymentTarget(installer)',
+      `assertDeploymentTarget(installer)\n  installer.pods_project.targets.each do |target|\n    target.build_configurations.each do |config|\n      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'\n    end\n  end`,
+    );
+  }
+  fs.writeFileSync(podfilePath, podfile, 'utf8');
+  console.log('Patched Podfile to iOS 15.0 deployment target.');
+}
+
 // Generate all iOS AppIcon and Splash sizes from mobile/assets/icon.png & splash.png
 run('npx capacitor-assets generate --ios --assetPath assets --iconBackgroundColor "#152137" --splashBackgroundColor "#152137"');
 
@@ -125,8 +140,9 @@ function setBuildSetting(content, key, value) {
 pbx = setBuildSetting(pbx, 'DEVELOPMENT_TEAM', teamId);
 pbx = setBuildSetting(pbx, 'CODE_SIGN_STYLE', 'Automatic');
 pbx = setBuildSetting(pbx, 'CODE_SIGN_ENTITLEMENTS', 'App/App.entitlements');
+pbx = setBuildSetting(pbx, 'IPHONEOS_DEPLOYMENT_TARGET', '15.0');
 pbx = setBuildSetting(pbx, 'MARKETING_VERSION', marketingVersion);
 pbx = setBuildSetting(pbx, 'CURRENT_PROJECT_VERSION', buildNumber);
 
 fs.writeFileSync(pbxprojPath, pbx, 'utf8');
-console.log(`Patched project.pbxproj (team=${teamId}, version=${marketingVersion}, build=${buildNumber}).`);
+console.log(`Patched project.pbxproj (team=${teamId}, ios=15.0, version=${marketingVersion}, build=${buildNumber}).`);
