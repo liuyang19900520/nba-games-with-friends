@@ -121,8 +121,21 @@ export async function get<T = any>(path: string, ttl = 60, fresh = false): Promi
   return v
 }
 
+/** Clear in-memory and storage API cache entries without touching auth, drafts, or preferences */
+export function clearApiCache() {
+  mem.clear()
+  try {
+    const info = Taro.getStorageInfoSync?.()
+    for (const k of info?.keys || []) {
+      if (k.startsWith('api:')) {
+        try { Taro.removeStorageSync(k) } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
 export const api = {
-  meta: () => get('/api/v1/meta', 3600),
+  meta: (fresh = false) => get('/api/v1/meta', 1800, fresh),
   games: (date: string, fresh = false) => get(`/api/v1/games?date=${date}`, 30, fresh),
   gamesRange: (from: string, to: string, fresh = false) => get(`/api/v1/games?from=${from}&to=${to}`, 60, fresh),
   teamStats: (season: number) => get(`/api/v1/stats/teams?season=${season}`, 600),
@@ -145,6 +158,7 @@ export const api = {
   respondFriend: (id: number | string, action: 'accept' | 'decline') => requestAuth('POST', `/api/v1/friends/${id}/respond`, { action }),
   inviteFriendToGroup: (groupId: number | string, friend_user_id: string) => requestAuth('POST', `/api/v1/groups/${groupId}/invite-friend`, { friend_user_id }),
   history: () => requestAuth('GET', '/api/v1/history'),
+  groupDetail: (id: number | string, date?: string) => requestAuth('GET', `/api/v1/groups/${id}${date ? `?date=${date}` : ''}`),
   createGroup: (body: { name: string; salary_cap?: number; rules?: any }) => requestAuth('POST', '/api/v1/groups', body),
   joinGroup: (code: string) => requestAuth('POST', '/api/v1/groups/join', { code }),
   updateGroupRules: (id: number | string, body: { name?: string; salary_cap?: number; rules?: any }) => requestAuth('PUT', `/api/v1/groups/${id}/rules`, body),

@@ -24,4 +24,5 @@ export function useTabPage(titleKey: string) {
   useEffect(apply, [lang])
   return lang
 }
-export const go = (url: string) => Taro.navigateTo({ url })
+import { pushUnique } from './intent'
+export const go = (url: string) => pushUnique(url)

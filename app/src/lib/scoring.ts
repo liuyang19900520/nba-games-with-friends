@@ -6,10 +6,10 @@ export type Slot = 'C' | 'F1' | 'F2' | 'G1' | 'G2'
 
 export const LINEUP_SLOTS: { key: Slot; base: 'C' | 'F' | 'G'; labelZh: string; labelEn: string }[] = [
   { key: 'C', base: 'C', labelZh: '中锋', labelEn: 'C' },
-  { key: 'F1', base: 'F', labelZh: '大前', labelEn: 'F1' },
-  { key: 'F2', base: 'F', labelZh: '小前', labelEn: 'F2' },
-  { key: 'G1', base: 'G', labelZh: '控卫', labelEn: 'G1' },
-  { key: 'G2', base: 'G', labelZh: '分卫', labelEn: 'G2' },
+  { key: 'F1', base: 'F', labelZh: '前锋 1', labelEn: 'F1' },
+  { key: 'F2', base: 'F', labelZh: '前锋 2', labelEn: 'F2' },
+  { key: 'G1', base: 'G', labelZh: '后卫 1', labelEn: 'G1' },
+  { key: 'G2', base: 'G', labelZh: '后卫 2', labelEn: 'G2' },
 ]
 
 export interface RulePreset {
@@ -90,6 +90,8 @@ export interface RoomState {
   salary_cap?: number
   role?: 'owner' | 'member'
   rules?: any
+  member_count?: number
+  has_locked_history?: boolean
 }
 
 export function loadLineup(): SavedLineup {

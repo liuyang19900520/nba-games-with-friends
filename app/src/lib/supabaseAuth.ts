@@ -56,13 +56,11 @@ export function startGoogleOAuth() {
   window.location.href = url
 }
 
-/** Platform-aware sign-in entry: Google OAuth on Web H5, Profile (Apple/WeChat/Email) on iOS & WeChat Mini Program */
+/** Platform-aware sign-in entry: routes to unified Login page which preserves return intent & supports cancel */
 export function promptSignIn() {
-  if (IS_WEAPP || isCapacitorIOS() || !isH5()) {
-    Taro.redirectTo({ url: '/pages/more/index' })
-    return
-  }
-  startGoogleOAuth()
+  Taro.navigateTo({ url: '/pages/login/index' }).catch(() => {
+    Taro.redirectTo({ url: '/pages/login/index' })
+  })
 }
 
 async function authPost(path: string, body: Record<string, any>): Promise<{ ok: boolean; status: number; data: any }> {

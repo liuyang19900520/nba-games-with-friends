@@ -228,11 +228,11 @@ async function players(r: Req) {
   if (pos) { listParams.push(pos); w2.push(`(p.pos_group = $${++idx} OR p.position = $${idx})`); }
 
   const rows = await q(`
-    SELECT p.id, p.name, p.name_zh, p.last_name, p.short_name, p.position, p.position_zh, p.jersey,
-      p.headshot_url, p.salary, p.injury_status,
+    SELECT p.id, p.name, p.name_zh, p.last_name, p.short_name, p.position, p.pos_group, p.position_zh, p.jersey,
+      p.headshot_url, p.salary, p.injury_status, p.injury_status_zh, p.injury,
       (p.bio->>'age')::int AS age, p.bio->>'height' AS height,
       CASE WHEN t.id IS NULL THEN NULL ELSE ${TEAM_BRIEF("t")} END AS team,
-      s.pts, s.reb, s.ast, s.gp
+      s.pts, s.reb, s.ast, s.stl, s.blk, s.min, s.gp
     FROM players p
     LEFT JOIN teams t ON t.id=p.team_id
     LEFT JOIN player_season_stats s ON s.player_id=p.id AND s.season=$1 AND s.season_type=$2
@@ -897,10 +897,10 @@ async function cronSync(req: Req): Promise<Res> {
 async function hydratePlayersByIds(ids: number[], season: number) {
   if (!ids.length) return new Map<number, any>();
   const rows = await q(`
-    SELECT p.id, p.name, p.name_zh, p.first_name, p.last_name, p.short_name, p.position, p.position_zh,
-      p.jersey, p.headshot_url, p.salary, p.injury_status,
+    SELECT p.id, p.name, p.name_zh, p.first_name, p.last_name, p.short_name, p.position, p.pos_group, p.position_zh,
+      p.jersey, p.headshot_url, p.salary, p.injury_status, p.injury_status_zh, p.injury,
       ${TEAM_BRIEF("t")} AS team,
-      s.pts, s.reb, s.ast, s.stl, s.blk, s.min
+      s.pts, s.reb, s.ast, s.stl, s.blk, s.min, s.gp
     FROM public.players p
     LEFT JOIN public.teams t ON t.id = p.team_id
     LEFT JOIN public.player_season_stats s ON s.player_id = p.id AND s.season = $2 AND s.season_type = 2
@@ -915,13 +915,62 @@ async function getMe(req: Req): Promise<Res> {
   const groups = await q(`
     SELECT g.id, g.name, g.invite_code, g.owner_id, g.salary_cap, g.rules, g.created_at,
       gm.role,
-      (SELECT count(*)::int FROM public.group_members x WHERE x.group_id = g.id) AS member_count
+      (SELECT count(*)::int FROM public.group_members x WHERE x.group_id = g.id) AS member_count,
+      EXISTS (SELECT 1 FROM public.lineups l WHERE l.group_id = g.id AND l.locked = true) AS has_locked_history
     FROM public.groups g
     JOIN public.group_members gm ON gm.group_id = g.id
     WHERE gm.user_id = $1::uuid
     ORDER BY gm.joined_at DESC
   `, [user.id]);
   return json(200, { user, groups }, "no-store");
+}
+
+async function getGroupDetail(req: Req, id: string): Promise<Res> {
+  if (!isId(id)) return err(400, "bad_id", "invalid group id");
+  const user = await requireUser(req);
+  if ("status" in user) return user;
+  const date = isDate(req.query.date) ? req.query.date! : etToday();
+  const [g] = await q(
+    `SELECT g.id, g.name, g.invite_code, g.owner_id, g.salary_cap, g.rules, g.created_at,
+       gm.role,
+       EXISTS (SELECT 1 FROM public.lineups l WHERE l.group_id = g.id AND l.locked = true) AS has_locked_history
+     FROM public.groups g
+     LEFT JOIN public.group_members gm ON gm.group_id = g.id AND gm.user_id = $2::uuid
+     WHERE g.id = $1`,
+    [id, user.id],
+  );
+  if (!g) return err(404, "not_found", "房间不存在");
+  if (!g.role) return err(403, "not_member", "你已不再是该房间成员");
+
+  const members = await q(
+    `SELECT gm.user_id, gm.role, gm.joined_at, u.nickname, u.avatar_url,
+       EXISTS (
+         SELECT 1 FROM public.lineups l
+         WHERE l.group_id = $1 AND l.user_id = gm.user_id AND l.game_date = $2::date AND l.locked = true
+       ) AS has_lineup
+     FROM public.group_members gm
+     JOIN public.users u ON u.id = gm.user_id
+     WHERE gm.group_id = $1
+     ORDER BY gm.joined_at ASC`,
+    [id, date],
+  );
+
+  return json(200, {
+    date,
+    group: {
+      id: g.id,
+      name: g.name,
+      invite_code: g.invite_code,
+      owner_id: g.owner_id,
+      salary_cap: Number(g.salary_cap) || DEFAULT_SALARY_CAP,
+      rules: g.rules || {},
+      created_at: g.created_at,
+      role: g.role,
+      member_count: members.length,
+      has_locked_history: !!g.has_locked_history,
+    },
+    members,
+  }, "no-store");
 }
 
 async function createGroup(req: Req): Promise<Res> {
@@ -941,7 +990,7 @@ async function createGroup(req: Req): Promise<Res> {
     `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'owner') ON CONFLICT DO NOTHING`,
     [group.id, user.id],
   );
-  return json(200, { group: { ...group, role: "owner", member_count: 1 } }, "no-store");
+  return json(200, { group: { ...group, role: "owner", member_count: 1, has_locked_history: false } }, "no-store");
 }
 
 async function joinGroup(req: Req): Promise<Res> {
@@ -951,18 +1000,26 @@ async function joinGroup(req: Req): Promise<Res> {
   const code = String(body.code || "").trim().replace(/^#/, "");
   if (!code) return err(400, "bad_code", "请输入房间邀请码");
   const [group] = await q(
-    `SELECT id, name, invite_code, owner_id, salary_cap, rules, created_at
+    `SELECT id, name, invite_code, owner_id, salary_cap, rules, created_at,
+       EXISTS (SELECT 1 FROM public.lineups l WHERE l.group_id = public.groups.id AND l.locked = true) AS has_locked_history
      FROM public.groups WHERE lower(invite_code) = lower($1)`,
     [code],
   );
   if (!group) return err(404, "not_found", `未找到邀请码为 #${code} 的房间`);
-  await q(
-    `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'member') ON CONFLICT DO NOTHING`,
+  const [existingMem] = await q(
+    `SELECT role FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`,
     [group.id, user.id],
   );
+  const alreadyMember = !!existingMem;
+  if (!alreadyMember) {
+    await q(
+      `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2::uuid, 'member') ON CONFLICT DO NOTHING`,
+      [group.id, user.id],
+    );
+  }
   const [{ cnt }] = await q<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.group_members WHERE group_id = $1`, [group.id]);
   const role = group.owner_id === user.id ? "owner" : "member";
-  return json(200, { group: { ...group, role, member_count: cnt } }, "no-store");
+  return json(200, { already_member: alreadyMember, group: { ...group, role, member_count: cnt, has_locked_history: !!group.has_locked_history } }, "no-store");
 }
 
 async function updateGroupRules(req: Req, id: string): Promise<Res> {
@@ -972,7 +1029,17 @@ async function updateGroupRules(req: Req, id: string): Promise<Res> {
   const [g] = await q(`SELECT id, owner_id, name, salary_cap, rules FROM public.groups WHERE id = $1`, [id]);
   if (!g) return err(404, "not_found", "房间不存在");
   if (g.owner_id !== user.id) return err(403, "forbidden", "仅房主可以修改房间规则");
+  const [{ has_history }] = await q<{ has_history: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM public.lineups WHERE group_id = $1 AND locked = true) AS has_history`,
+    [id],
+  );
   const body = parseBody(req);
+  const changingScoringOrCap =
+    (body.salary_cap !== undefined && Number(body.salary_cap) !== Number(g.salary_cap)) ||
+    (body.rules !== undefined && JSON.stringify(body.rules) !== JSON.stringify(g.rules || {}));
+  if (has_history && changingScoringOrCap) {
+    return err(409, "rules_locked", "该房间已有参赛记录，无法修改规则或薪资帽，请使用新规则创建房间");
+  }
   const nextName = body.name ? String(body.name).trim().slice(0, 40) : g.name;
   const nextCap = body.salary_cap ? Math.min(300_000_000, Math.max(100_000_000, Number(body.salary_cap))) : g.salary_cap;
   const nextRules = body.rules && typeof body.rules === "object" ? body.rules : g.rules;
@@ -981,7 +1048,7 @@ async function updateGroupRules(req: Req, id: string): Promise<Res> {
      RETURNING id, name, invite_code, owner_id, salary_cap, rules, created_at`,
     [id, nextName, nextCap, JSON.stringify(nextRules)],
   );
-  return json(200, { group: { ...updated, role: "owner" } }, "no-store");
+  return json(200, { group: { ...updated, role: "owner", has_locked_history: !!has_history } }, "no-store");
 }
 
 async function leaveGroup(req: Req, id: string): Promise<Res> {
@@ -1224,6 +1291,14 @@ async function getLineup(req: Req): Promise<Res> {
   const date = isDate(req.query.date) ? req.query.date! : etToday();
   const groupId = isId(req.query.group_id) ? Number(req.query.group_id) : null;
 
+  if (groupId) {
+    const [mem] = await q(
+      `SELECT role FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`,
+      [groupId, user.id],
+    );
+    if (!mem) return err(403, "not_member", "你已不再是该房间成员");
+  }
+
   const [row] = groupId
     ? await q(`SELECT * FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
     : await q(`SELECT * FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
@@ -1242,6 +1317,8 @@ async function getLineup(req: Req): Promise<Res> {
     group_id: row.group_id,
     locked: row.locked,
     total_salary: Number(row.total_salary) || 0,
+    version: Number(row.version) || 1,
+    updated_at: row.updated_at ?? null,
     slots: hydrated,
   }, "no-store");
 }
@@ -1277,7 +1354,8 @@ async function saveLineup(req: Req): Promise<Res> {
   const totalSalary = pidList.reduce((sum, pid) => sum + (Number(pById.get(pid)?.salary) || 0), 0);
 
   if (locked && totalSalary > salaryCap) {
-    return err(400, "over_cap", `阵容总薪资超出上限 ($${(salaryCap / 1e6).toFixed(1)}M)`);
+    const diffM = ((totalSalary - salaryCap) / 1e6).toFixed(2);
+    return err(400, "over_cap", `阵容总薪资超出上限 $${diffM}M（上限 $${(salaryCap / 1e6).toFixed(1)}M）`);
   }
 
   // Enforce slot position eligibility (C -> C, F1/F2 -> F, G1/G2 -> G) when player has position metadata
@@ -1294,10 +1372,10 @@ async function saveLineup(req: Req): Promise<Res> {
     }
   }
 
-  // Check existing lineup for idempotent repeat lock and objective server-time tip-off enforcement
+  // Check existing lineup for idempotent repeat lock and unified whole-lineup server-time tip-off enforcement
   const [existing] = groupId
-    ? await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
-    : await q(`SELECT id, game_date, group_id, slots, total_salary, locked FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
+    ? await q(`SELECT id, game_date, group_id, slots, total_salary, locked, version FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id = $3`, [user.id, date, groupId])
+    : await q(`SELECT id, game_date, group_id, slots, total_salary, locked, version FROM public.lineups WHERE user_id = $1::uuid AND game_date = $2::date AND group_id IS NULL`, [user.id, date]);
 
   const oldIds = extractSlotIds(existing?.slots);
   const changedPids = new Set<number>();
@@ -1319,30 +1397,39 @@ async function saveLineup(req: Req): Promise<Res> {
         group_id: existing.group_id,
         total_salary: Number(existing.total_salary) || totalSalary,
         locked: true,
+        version: Number(existing.version) || 1,
       },
     }, "no-store");
   }
 
+  // Whole-lineup tip-off check covers BOTH old locked slots and new candidate slots
   const pidsToCheckTipOff = new Set<number>(changedPids);
-  if (locked && !existing?.locked) {
+  if (locked) {
     for (const pid of pidList) pidsToCheckTipOff.add(pid);
   }
-  if (existing?.locked && !locked) {
+  if (existing?.locked) {
     for (const pid of Object.values(oldIds)) if (pid) pidsToCheckTipOff.add(pid);
   }
 
   if (pidsToCheckTipOff.size > 0) {
     const started = await q(`
-      SELECT p.id, p.name_zh, p.name, g.state, g.start_time
+      SELECT p.id, p.name_zh, p.name, g.state, g.status, g.start_time
       FROM public.players p
       JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
       WHERE p.id = ANY($1::bigint[])
-        AND (g.state <> 'pre' OR (g.start_time IS NOT NULL AND g.start_time <= now()))
+        AND (g.state <> 'pre' OR g.status IN ('postponed', 'canceled') OR (g.start_time IS NOT NULL AND g.start_time <= now()))
       LIMIT 1
     `, [Array.from(pidsToCheckTipOff), date]);
     if (started.length > 0) {
       const sp = started[0];
-      return err(400, "game_started", `${sp.name_zh || sp.name} 的比赛已开始或结束，无法修改或锁定该阵容`);
+      const isCancelled = sp.status === "postponed" || sp.status === "canceled";
+      return err(
+        400,
+        isCancelled ? "game_canceled" : "game_started",
+        isCancelled
+          ? `${sp.name_zh || sp.name} 的比赛已延期或取消，无法锁定该阵容`
+          : `${sp.name_zh || sp.name} 的比赛已开始或结束，无法修改或锁定该阵容`,
+      );
     }
   }
 
@@ -1356,7 +1443,7 @@ async function saveLineup(req: Req): Promise<Res> {
     VALUES ($1::uuid, $2::date, $3, $4::jsonb, $5, $6)
     ON CONFLICT (user_id, game_date, group_id)
     DO UPDATE SET slots = EXCLUDED.slots, total_salary = EXCLUDED.total_salary, locked = EXCLUDED.locked, version = public.lineups.version + 1
-    RETURNING id, game_date, group_id, total_salary, locked
+    RETURNING id, game_date, group_id, total_salary, locked, version
   `, [user.id, date, groupId, JSON.stringify(storedSlots), totalSalary, locked]);
 
   return json(200, { ok: true, lineup: saved }, "no-store");
@@ -1370,26 +1457,32 @@ async function getMatchups(req: Req): Promise<Res> {
   let group: any = null;
   if (groupId) {
     if (!user) return err(401, "unauthorized", "请先登录后查看房间排名");
-    const [g] = await q(`SELECT id, name, invite_code, owner_id, salary_cap, rules FROM public.groups WHERE id = $1`, [groupId]);
+    const [g] = await q(
+      `SELECT id, name, invite_code, owner_id, salary_cap, rules,
+         EXISTS (SELECT 1 FROM public.lineups l WHERE l.group_id = public.groups.id AND l.locked = true) AS has_locked_history
+       FROM public.groups WHERE id = $1`,
+      [groupId],
+    );
     if (!g) return err(404, "not_found", "房间不存在");
     const [mem] = await q(`SELECT role FROM public.group_members WHERE group_id = $1 AND user_id = $2::uuid`, [groupId, user.id]);
     if (!mem) return err(403, "not_member", "仅房间成员可查看该房间排名");
-    group = g;
+    group = { ...g, role: mem.role, has_locked_history: !!g.has_locked_history };
   }
 
+  // Formal leaderboard includes ONLY locked lineups so drafts never pollute public room rankings
   const lineupRows = groupId
     ? await q(`
         SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
         FROM public.lineups l
         JOIN public.users u ON u.id = l.user_id
-        WHERE l.game_date = $1::date AND l.group_id = $2
+        WHERE l.game_date = $1::date AND l.group_id = $2 AND l.locked = true
       `, [date, groupId])
     : user
       ? await q(`
           SELECT l.id, l.user_id, l.slots, l.total_salary, l.locked, u.nickname, u.avatar_url
           FROM public.lineups l
           JOIN public.users u ON u.id = l.user_id
-          WHERE l.game_date = $1::date AND l.user_id = $2::uuid AND l.group_id IS NULL
+          WHERE l.game_date = $1::date AND l.user_id = $2::uuid AND l.group_id IS NULL AND l.locked = true
         `, [date, user.id])
       : [];
 
@@ -1400,7 +1493,8 @@ async function getMatchups(req: Req): Promise<Res> {
     return { ...r, slotIds };
   });
 
-  // Solo/guest preview: allow passing ?slots=C:1,F1:2,... when no DB lineup exists yet
+  let isPreview = false;
+  // Solo/guest preview: allow passing ?slots=C:1,F1:2,... when no locked solo lineup exists yet
   if (parsedEntries.length === 0 && !groupId && req.query.slots) {
     const guestSlots: Partial<Record<SlotKey, number>> = {};
     for (const part of String(req.query.slots).split(",")) {
@@ -1411,9 +1505,10 @@ async function getMatchups(req: Req): Promise<Res> {
       }
     }
     if (Object.keys(guestSlots).length > 0) {
+      isPreview = true;
       parsedEntries.push({
         user_id: user?.id || "guest",
-        nickname: user?.nickname || "我 (本地阵容)",
+        nickname: user?.nickname || "我 (本地预览)",
         avatar_url: user?.avatar_url || null,
         total_salary: 0,
         locked: false,
@@ -1424,18 +1519,23 @@ async function getMatchups(req: Req): Promise<Res> {
 
   const pMap = await hydratePlayersByIds(Array.from(allPlayerIds), await currentSeason());
 
-  // Fetch real games & box scores for `date`
+  // Fetch real games & box scores for `date` (including opponent & tip-off time)
   const pidArray = Array.from(allPlayerIds);
   const realStatsRows = pidArray.length
     ? await q(`
-        SELECT p.id AS player_id,
-          g.id AS game_id, g.state AS game_state, g.status_zh, g.status_detail, g.period, g.clock, g.start_time,
+        SELECT p.id AS player_id, p.team_id AS player_team_id,
+          g.id AS game_id, g.state AS game_state, g.status AS game_status, g.status_zh, g.status_detail, g.period, g.clock, g.start_time,
+          g.home_team_id, g.away_team_id, g.home_score, g.away_score,
+          ${TEAM_BRIEF("ht")} AS home_team,
+          ${TEAM_BRIEF("at")} AS away_team,
           g.meta->>'box_status' AS game_box_status,
           (SELECT count(*)::int FROM public.player_game_stats x WHERE x.game_id = g.id) AS game_stats_count,
           s.dnp, s.dnp_reason, s.minutes, s.pts, s.reb, s.oreb, s.dreb, s.ast, s.stl, s.blk, s.tov, s.pf,
           s.fgm, s.fga, s.fg3m, s.fg3a, s.ftm, s.fta, s.plus_minus
         FROM public.players p
         LEFT JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
+        LEFT JOIN public.teams ht ON ht.id = g.home_team_id
+        LEFT JOIN public.teams at ON at.id = g.away_team_id
         LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
         WHERE p.id = ANY($1::bigint[])
       `, [pidArray, date])
@@ -1448,19 +1548,27 @@ async function getMatchups(req: Req): Promise<Res> {
     const readiness = classifyGameReadiness(r);
     readinessByPlayer.set(Number(r.player_id), { gameId: r.game_id ? Number(r.game_id) : null, readiness });
 
+    const isHome = r.home_team_id && Number(r.home_team_id) === Number(r.player_team_id);
+    const opponent = r.game_id ? (isHome ? r.away_team : r.home_team) : null;
     const statusText = readiness === "missing_stats"
-      ? "已完赛 · 待补技术统计"
+      ? "待统计"
       : state === "final"
-        ? "已结束"
+        ? "已完赛"
         : state === "in"
-          ? `进行中 ${r.period ? `Q${r.period}` : ""} ${r.clock || ""}`.trim()
+          ? `${r.period ? `Q${r.period}` : "进行中"} ${r.clock || ""}`.trim()
           : state === "pre"
             ? "未开赛"
-            : "今日无赛程";
+            : "本日无赛";
     const hasStats = r.pts !== null || r.minutes !== null || r.dnp === true;
     boxByPlayer.set(Number(r.player_id), {
       game_id: r.game_id ? Number(r.game_id) : null,
       game_state: state,
+      game_status: r.game_status || state,
+      start_time: r.start_time ?? null,
+      period: r.period ?? null,
+      clock: r.clock ?? null,
+      home_away: r.game_id ? (isHome ? "home" : "away") : null,
+      opponent,
       box_readiness: readiness,
       status: state === "in" ? "live" : state === "final" ? "final" : "pre",
       statusText,
@@ -1488,7 +1596,7 @@ async function getMatchups(req: Req): Promise<Res> {
     });
   }
 
-  // Settlement readiness depends ONLY on games referenced by locked lineups (or all entries if no locked lineup yet)
+  // Settlement readiness depends ONLY on games referenced by locked lineups (or preview entries if solo preview)
   const lockedEntries = parsedEntries.filter((e) => e.locked);
   const scopeBasis = lockedEntries.length > 0 ? lockedEntries : parsedEntries;
   const referencedGameReadiness = new Map<number, GameBoxReadiness>();
@@ -1502,12 +1610,13 @@ async function getMatchups(req: Req): Promise<Res> {
   const settlement_status = scopeBasis.length > 0
     ? computeSettlementStatus(Array.from(referencedGameReadiness.values()), date, etToday())
     : "pending";
-  const is_final = settlement_status === "final";
+  const is_final = !isPreview && settlement_status === "final";
 
   const rules = group?.rules || {};
   const rawEntries = parsedEntries.map((e) => {
     let totalScore = 0;
     let liveCount = 0;
+    let finalCount = 0;
     let missingStatsCount = 0;
     const agg = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0 };
     const slotItems: Record<string, any> = {};
@@ -1517,10 +1626,12 @@ async function getMatchups(req: Req): Promise<Res> {
       if (!pid || !pMap.has(pid)) continue;
       const player = pMap.get(pid);
       const box = boxByPlayer.get(pid) || {
-        game_state: "none", box_readiness: "none", status: "pre", statusText: "今日无赛程", dnp: false,
+        game_state: "none", game_status: "none", start_time: null, opponent: null,
+        box_readiness: "none", status: "pre", statusText: "本日无赛", dnp: false,
         min: 0, pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, tov: 0, fg3m: 0, fg: "0/0", has_stats: false,
       };
       if (box.game_state === "in") liveCount++;
+      if (box.game_state === "final") finalCount++;
       if (box.box_readiness === "missing_stats") missingStatsCount++;
       const score = calcPlayerFantasy(box, rules);
       totalScore += score.total;
@@ -1539,6 +1650,7 @@ async function getMatchups(req: Req): Promise<Res> {
       locked: e.locked,
       salary: computedSalary,
       live_count: liveCount,
+      final_count: finalCount,
       missing_stats_count: missingStatsCount,
       score: Math.round(totalScore * 10) / 10,
       agg,
@@ -1548,8 +1660,8 @@ async function getMatchups(req: Req): Promise<Res> {
 
   const ranked = assignCompetitionRanks(rawEntries).map(({ rank, ...rest }) => ({
     ...rest,
-    provisional_rank: rank,
-    rank: is_final ? rank : null,
+    provisional_rank: groupId ? rank : null,
+    rank: is_final && groupId ? rank : is_final ? 1 : null,
   }));
 
   // Idempotently persist/update lineup_results when authenticated user has locked lineup(s)
@@ -1573,7 +1685,7 @@ async function getMatchups(req: Req): Promise<Res> {
         nickname: m.nickname,
         avatar_url: m.avatar_url,
         role: m.role,
-        has_lineup: ranked.some((e) => e.user_id === m.user_id),
+        has_lineup: ranked.some((e) => e.user_id === m.user_id && e.locked),
       }))
     : [];
 
@@ -1584,6 +1696,9 @@ async function getMatchups(req: Req): Promise<Res> {
     rules: group?.rules || null,
     settlement_status,
     is_final,
+    is_preview: isPreview,
+    total_locked: lockedEntries.length,
+    checked_at: new Date().toISOString(),
     members,
     entries: ranked,
   }, "no-store");
@@ -1617,6 +1732,7 @@ export async function route(req: Req): Promise<Res> {
     m = /^\/api\/v1\/groups\/([^/]+)\/leave$/.exec(p);
     if (m && req.method === "POST") return await leaveGroup(req, m[1]);
     m = /^\/api\/v1\/groups\/([^/]+)$/.exec(p);
+    if (m && req.method === "GET") return await getGroupDetail(req, m[1]);
     if (m && req.method === "DELETE") return await deleteGroup(req, m[1]);
     m = /^\/api\/v1\/groups\/([^/]+)\/invite-friend$/.exec(p);
     if (m && req.method === "POST") return await inviteFriendToGroup(req, m[1]);

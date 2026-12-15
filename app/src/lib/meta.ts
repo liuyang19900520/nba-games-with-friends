@@ -1,5 +1,7 @@
 import { api } from './api'
 import { mergeLabels, FALLBACK_CATS } from './stats'
+import { setServerTodayEt } from './fmt'
+
 let p: Promise<any> | null = null
 const CUR = 2027
 export const fallbackMeta = {
@@ -10,8 +12,22 @@ export const fallbackMeta = {
     advanced: FALLBACK_CATS.advanced.map(([key, zh, en]) => ({ key, zh, en })),
   },
 }
-/** /meta once per session; never rejects (falls back to local defaults) */
-export function loadMeta(): Promise<any> {
-  if (!p) p = api.meta().then((m) => { mergeLabels(m.stat_labels); return { ...fallbackMeta, ...m } }, () => { p = null; return fallbackMeta })
+
+/** /meta once per session (or forced fresh on foreground / day rollover); never rejects */
+export function loadMeta(fresh = false): Promise<any> {
+  if (fresh) p = null
+  if (!p) {
+    p = api.meta(fresh).then(
+      (m) => {
+        if (m?.stat_labels) mergeLabels(m.stat_labels)
+        if (m?.today_et) setServerTodayEt(m.today_et)
+        return { ...fallbackMeta, ...m }
+      },
+      () => {
+        p = null
+        return fallbackMeta
+      },
+    )
+  }
   return p
 }
