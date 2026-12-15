@@ -180,10 +180,17 @@ status_zh: Out 缺阵, Day-To-Day 每日观察, Questionable 出战成疑, Doubt
 Fields may be ADDED any time; existing fields keep names/types. Nullable fields documented as such: `name_zh` (players), `salary`, `college`, `draft`, `injury`, `odds`, `attendance`, `venue.capacity`, ranks (null when not qualified).
 
 
-## Room Management (v2 additive)
+## Room Management & Daily 5 Guarantees (v2 additive)
+- `GET /api/v1/groups/:id?date=YYYY-MM-DD` (Auth, member only): returns room detail (`has_locked_history`, `member_count`, `role`, `salary_cap`, `rules`) and member lock statuses for `date`. Returns `403 not_member` if membership was lost.
+- `PUT /api/v1/groups/:id/rules` (Auth, owner only): returns `409 rules_locked` if the room already has locked lineups so historical scores cannot be retroactively altered.
 - `POST /api/v1/groups/:id/leave` (Auth): leaves room; if owner leaves and other members exist, transfers ownership to earliest member, otherwise deletes room. Returns `{ ok: true, transferred_to?, deleted }`.
 - `DELETE /api/v1/groups/:id` (Auth, owner only): disbands room and cascades members & room lineups. Returns `{ ok: true, deleted: true }`.
+- `GET /api/v1/lineups` (Auth): verifies group membership (`403 not_member`) when `group_id` is passed; returns `version` & `updated_at`.
+- `PUT /api/v1/lineups` (Auth): enforces unified whole-lineup tip-off protection across both existing locked slots and incoming slots, plus postponed/canceled game rejection (`400 game_started` / `game_canceled`).
+- `GET /api/v1/matchups` (Auth/Guest preview): formal room leaderboard includes ONLY locked lineups (`locked = true`) with competition ranking (`1, 1, 3`); returns `is_preview`, `total_locked`, `checked_at`, and per-slot `start_time` / `opponent`. Solo entries omit `provisional_rank` (no `1/1`).
+- `GET /api/v1/players`: includes `pos_group`, `injury_status_zh`, and `injury` detail object.
 
 ## Regenerating examples / tests
 - `cd /workspace/work/nba-web && tests/curl-test.sh` (54 curl+jq assertions, all endpoints, CORS, 404/400/405, snapshot==live).
-- Examples: the python snippet that wrote `API-EXAMPLES.md` just GETs each endpoint and trims arrays.
+- `node tests/e2e-ux-18-scenarios.mjs` (full 18-scenario Playwright E2E + 6-viewport layout check against isolated PGlite).
+

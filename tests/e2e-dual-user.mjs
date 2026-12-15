@@ -212,7 +212,7 @@ async function main() {
       assert(first.slot_items.C.score.bonusKey === 'doubleDouble' && first.slot_items.C.score.bonusPoints === 2, `Expected custom DD bonus +2`);
     });
 
-    await test('Flow 1.8: Per-player tip-off lock blocks swapping started player (400) while allowing unstarted slot swap (200)', async () => {
+    await test('Flow 1.8: Whole-lineup tip-off lock blocks modifying either started or unstarted slot once any locked player starts (400)', async () => {
       // Try swapping Alice's C (1001, Team 1, LIVE) -> MUST fail with 400 game_started
       const badSwap = await apiReq(baseUrl, '/api/v1/lineups', {
         method: 'PUT',
@@ -221,13 +221,13 @@ async function main() {
       });
       assert(badSwap.status === 400 && badSwap.data?.error?.code === 'game_started', `Expected 400 game_started, got ${badSwap.status} ${JSON.stringify(badSwap.data)}`);
 
-      // Swap Alice's G2 (1025 -> 1029, both Team 3, Game 90102 still PRE) -> MUST succeed!
-      const okSwap = await apiReq(baseUrl, '/api/v1/lineups', {
+      // Try swapping Alice's G2 (1025 -> 1029) while 1001 is LIVE -> MUST ALSO fail under unified whole-lineup tip-off lock!
+      const wholeLockSwap = await apiReq(baseUrl, '/api/v1/lineups', {
         method: 'PUT',
         token: tokenAlice,
         body: { date: dates.contestDate, group_id: room.id, slots: { ...aliceSlots, G2: 1029 }, locked: true },
       });
-      assert(okSwap.status === 200 && okSwap.data.ok === true, `Expected pre-game slot swap to succeed, got ${okSwap.status} ${JSON.stringify(okSwap.data)}`);
+      assert(wholeLockSwap.status === 400 && wholeLockSwap.data?.error?.code === 'game_started', `Expected 400 game_started under whole-lineup lock, got ${wholeLockSwap.status} ${JSON.stringify(wholeLockSwap.data)}`);
     });
 
     await test('Flow 1.9: Games finish (FINAL) with Triple-Double & DNP -> Bob overtakes Alice to #1', async () => {

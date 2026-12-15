@@ -332,6 +332,7 @@ export async function startIsolatedEnv(opts = {}) {
     async stop() {
       apiProc.kill('SIGTERM');
       await new Promise((r) => setTimeout(r, 200));
+      try { authServer.closeAllConnections?.(); } catch {}
       try { await new Promise((r) => authServer.close(() => r())); } catch {}
       try { await pgServer.stop(); } catch {}
       try { await pglite.close(); } catch {}
