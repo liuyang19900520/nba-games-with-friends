@@ -40,6 +40,107 @@ if (fs.existsSync(podfilePath)) {
   console.log('Patched Podfile to iOS 15.0 deployment target.');
 }
 
+// 0b. Harden @capacitor-community/apple-sign-in Plugin.swift (main-thread presentation + presentationContextProvider + safe unwrapping)
+const applePluginPath = path.join(root, 'node_modules', '@capacitor-community', 'apple-sign-in', 'ios', 'Plugin', 'Plugin.swift');
+if (fs.existsSync(applePluginPath)) {
+  const hardenedSwift = `import Foundation
+import UIKit
+import Capacitor
+import AuthenticationServices
+
+@objc(SignInWithApple)
+public class SignInWithApple: CAPPlugin {
+    private var currentCallId: String?
+
+    @objc func authorize(_ call: CAPPluginCall) {
+        let appleIDProvider = ASAuthorizationAppleIDProvider()
+        let request = appleIDProvider.createRequest()
+        request.requestedScopes = getRequestedScopes(from: call)
+        request.state = call.getString("state")
+        request.nonce = call.getString("nonce")
+
+        self.currentCallId = call.callbackId
+        self.bridge?.saveCall(call)
+
+        DispatchQueue.main.async {
+            let authorizationController = ASAuthorizationController(authorizationRequests: [request])
+            authorizationController.delegate = self
+            authorizationController.presentationContextProvider = self
+            authorizationController.performRequests()
+        }
+    }
+
+    func getRequestedScopes(from call: CAPPluginCall) -> [ASAuthorization.Scope]? {
+        var requestedScopes: [ASAuthorization.Scope] = []
+        if let scopesStr = call.getString("scopes") {
+            if scopesStr.contains("name") {
+                requestedScopes.append(.fullName)
+            }
+            if scopesStr.contains("email") {
+                requestedScopes.append(.email)
+            }
+        }
+        return requestedScopes.isEmpty ? nil : requestedScopes
+    }
+}
+
+extension SignInWithApple: ASAuthorizationControllerPresentationContextProviding {
+    public func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        if let window = self.bridge?.viewController?.view.window {
+            return window
+        }
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+           let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+            return window
+        }
+        return ASPresentationAnchor()
+    }
+}
+
+extension SignInWithApple: ASAuthorizationControllerDelegate {
+    public func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard let id = self.currentCallId, let call = self.bridge?.savedCall(withID: id) else { return }
+        self.currentCallId = nil
+        defer { self.bridge?.releaseCall(call) }
+
+        guard let appleIDCredential = authorization.credential as? ASAuthorizationAppleIDCredential else {
+            call.reject("Invalid Apple ID credential")
+            return
+        }
+        guard let tokenData = appleIDCredential.identityToken,
+              let identityToken = String(data: tokenData, encoding: .utf8) else {
+            call.reject("Missing Apple identityToken")
+            return
+        }
+
+        var resp: [String: Any] = [
+            "user": appleIDCredential.user,
+            "identityToken": identityToken
+        ]
+        if let email = appleIDCredential.email { resp["email"] = email }
+        if let givenName = appleIDCredential.fullName?.givenName { resp["givenName"] = givenName }
+        if let familyName = appleIDCredential.fullName?.familyName { resp["familyName"] = familyName }
+        if let codeData = appleIDCredential.authorizationCode,
+           let authorizationCode = String(data: codeData, encoding: .utf8) {
+            resp["authorizationCode"] = authorizationCode
+        }
+        call.resolve(["response": resp])
+    }
+
+    public func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        guard let id = self.currentCallId, let call = self.bridge?.savedCall(withID: id) else { return }
+        self.currentCallId = nil
+        defer { self.bridge?.releaseCall(call) }
+
+        let nsErr = error as NSError
+        call.reject("\\(error.localizedDescription) (code \\(nsErr.code))", "\\(nsErr.code)", error)
+    }
+}
+`;
+  fs.writeFileSync(applePluginPath, hardenedSwift, 'utf8');
+  console.log('Patched SignInWithApple Plugin.swift (UIKit + main thread + presentationContextProvider).');
+}
+
 // Generate all iOS AppIcon and Splash sizes from mobile/assets/icon.png & splash.png
 run('npx capacitor-assets generate --ios --assetPath assets --iconBackgroundColor "#152137" --splashBackgroundColor "#152137"');
 

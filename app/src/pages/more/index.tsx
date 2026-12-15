@@ -175,7 +175,12 @@ export default function Profile() {
         setEmailOpen(false)
         Taro.showToast({ title: zh ? 'Apple 登录成功' : 'Signed in with Apple', icon: 'success' })
       } else if (res.error) {
-        Taro.showToast({ title: res.error, icon: 'none', duration: 3500 })
+        Taro.showModal({
+          title: zh ? 'Apple 登录未完成' : 'Apple Sign-In Error',
+          content: res.error,
+          showCancel: false,
+          confirmText: zh ? '知道了' : 'OK',
+        })
       }
     } finally {
       setAuthBusy(false)

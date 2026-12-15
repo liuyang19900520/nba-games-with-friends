@@ -262,6 +262,22 @@ export async function signInWithWeChat(nickname?: string): Promise<{ session?: A
   }
 }
 
+async function createAppleNoncePair(): Promise<{ rawNonce?: string; hashedNonce?: string }> {
+  try {
+    if (typeof window === 'undefined' || !window.crypto?.getRandomValues || !window.crypto?.subtle) {
+      return {}
+    }
+    const bytes = new Uint8Array(24)
+    window.crypto.getRandomValues(bytes)
+    const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawNonce))
+    const hashedNonce = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+    return { rawNonce, hashedNonce }
+  } catch (_) {
+    return {}
+  }
+}
+
 export async function signInWithApple(): Promise<{ session?: AuthSession; error?: string }> {
   if (typeof window === 'undefined') {
     return { error: '请在 iOS App 中使用 Apple 登录' }
@@ -271,21 +287,27 @@ export async function signInWithApple(): Promise<{ session?: AuthSession; error?
     return { error: '当前环境不支持原生 Apple 登录' }
   }
   try {
+    const { rawNonce, hashedNonce } = await createAppleNoncePair()
     const res = await plugin.authorize({
       clientId: 'com.liuyang19900520.nbagames',
       redirectURI: 'https://nba-v2.vercel.app',
       scopes: 'email name',
+      ...(hashedNonce ? { nonce: hashedNonce } : {}),
     })
     const idToken = res?.response?.identityToken
     if (!idToken) {
       return { error: '未获取到 Apple 身份凭证' }
     }
-    const { ok, data } = await authPost('/auth/v1/token?grant_type=id_token', {
+    const tokenBody: Record<string, any> = {
       provider: 'apple',
       id_token: idToken,
-    })
+    }
+    if (rawNonce) tokenBody.nonce = rawNonce
+
+    const { ok, status, data } = await authPost('/auth/v1/token?grant_type=id_token', tokenBody)
     if (!ok || !data?.access_token) {
-      return { error: data?.error_description || data?.msg || data?.error?.message || 'Apple 登录失败' }
+      const detail = data?.error_description || data?.msg || data?.error?.message || `HTTP ${status}`
+      return { error: `Apple 认证失败: ${detail}` }
     }
     const given = res?.response?.givenName || ''
     const family = res?.response?.familyName || ''
@@ -297,8 +319,9 @@ export async function signInWithApple(): Promise<{ session?: AuthSession; error?
     saveAuthSession(session)
     return { session }
   } catch (e: any) {
-    const msg = String(e?.message || e || '')
-    if (msg.includes('1001') || msg.toLowerCase().includes('cancel')) {
+    const msg = String(e?.message || e?.errorMessage || e || '')
+    const code = String(e?.code || '')
+    if (code === '1001' || msg.includes('code 1001') || msg.includes('error 1001') || msg.toLowerCase().includes('cancel')) {
       return {}
     }
     return { error: msg || 'Apple 登录失败' }

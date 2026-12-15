@@ -89,6 +89,15 @@ jobs:
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive
 
+      - name: Embed Sign in with Apple entitlements into archive before Cloud Signing
+        run: |
+          codesign --force --sign "-" \
+            --entitlements mobile/ios/App/App/App.entitlements \
+            "$RUNNER_TEMP/MVBKings.xcarchive/Products/Applications/App.app"
+          echo "=== Verifying embedded entitlements in .xcarchive ==="
+          codesign -d --entitlements :- "$RUNNER_TEMP/MVBKings.xcarchive/Products/Applications/App.app"
+          codesign -d --entitlements :- "$RUNNER_TEMP/MVBKings.xcarchive/Products/Applications/App.app" | grep -q "com.apple.developer.applesignin"
+
       - name: Export & Upload to TestFlight (Cloud Signing via App Store Connect API)
         if: ${{ github.event_name == 'push' || inputs.upload_testflight }}
         env:
@@ -118,6 +127,12 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
           rm -f "$KEY_PATH"
+
+          if [ -f "$RUNNER_TEMP/export/DistributionSummary.plist" ]; then
+            echo "=== DistributionSummary.plist ==="
+            cat "$RUNNER_TEMP/export/DistributionSummary.plist"
+            grep -q "com.apple.developer.applesignin" "$RUNNER_TEMP/export/DistributionSummary.plist"
+          fi
 
           {
             echo "### 🍎 iOS TestFlight Upload Succeeded"
