@@ -1,696 +1,1945 @@
-// Lineup — Step 1 of core gameplay: pick 5 players (C, F1, F2, G1, G2) under the daily salary cap,
-// lock lineup before tip-off, then jump to Matchups for live box-score scoring & friends PK.
-import { View, Text, Input, ScrollView, Image } from '@tarojs/components'
-import Taro, { useDidShow, useShareAppMessage } from '@tarojs/taro'
-import { useEffect, useMemo, useState } from 'react'
-import { api, asset } from '../../lib/api'
-import { getLang } from '../../lib/i18n'
-import { useFetch, useTabPage, go } from '../../lib/hooks'
-import { addDays, etToday, localTime, money, stat } from '../../lib/fmt'
-import { teamName, logoOf, headshotOf } from '../../lib/teams'
-import { fullName, tableName } from '../../lib/names'
+// Daily 5 (每日 5 人) — Unified Core Gameplay Page.
+// Consolidates pre-game draft (A1), lock/edit (A3), pending/live/missing_stats scoring (B1),
+// room leaderboard + 1-tap H2H entry, and final settlement + next game day handoff (B3).
+import { View, Text, ScrollView } from '@tarojs/components'
+import Taro, { useDidShow, useRouter, useShareAppMessage } from '@tarojs/taro'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api } from '../../lib/api'
+import { getLang, useLang } from '../../lib/i18n'
+import { useTabPage, go } from '../../lib/hooks'
 import {
-  Slot, LINEUP_SLOTS, loadLineup, saveLineup, loadCap, saveCap, loadRule, loadRoom, saveRoom, RoomState,
-  calcPlayerScore, buildAutoLineup,
+  addDays, etToday, localTime, money, moneyExact, shortMd, smartLocalTipoff,
+} from '../../lib/fmt'
+import { teamName } from '../../lib/teams'
+import { fullName } from '../../lib/names'
+import {
+  DEFAULT_SALARY_CAP, RoomState, Slot, formatRuleFormula,
 } from '../../lib/scoring'
-import { IS_WEAPP, loadAuthSession, promptSignIn } from '../../lib/supabaseAuth'
-import { Loader, Img } from '../../components/ui'
+import { STRATEGIES, AiStrategy } from '../../lib/aiLineup'
+import { normalizeRules } from '../../lib/fantasy'
+import { loadMeta } from '../../lib/meta'
+import { loadAuthSession } from '../../lib/supabaseAuth'
+import {
+  ORDERED_SLOTS, slotLabel, getPlayerGameInfo, injuryRiskLabel,
+  validateLineup, canFormAnyValidLineup, smartFillLineup,
+} from '../../lib/eligibility'
+import {
+  currentAccountKey, soloRoomState, loadActiveContext, saveActiveContext,
+  loadScopedDraft, saveScopedDraft, clearScopedDraft, loadGuestDraft, clearGuestDraft,
+  loadEditCopy, saveEditCopy, clearEditCopy,
+  getLegacyImportCandidate, dismissLegacyImport, markSettledSeen,
+  listDraftDatesForRoom, slimPlayer,
+} from '../../lib/sessionStore'
+import {
+  savePickerContext, openLoginWithIntent, consumeFlashNotice,
+} from '../../lib/intent'
 import BottomNav from '../../components/BottomNav'
 import RoomSwitcherSheet from '../../components/RoomSwitcherSheet'
-import { SLOTS, STRATEGIES, AiStrategy, AiResult, generateAiLineup } from '../../lib/aiLineup'
+import ScoreBreakdownSheet from '../../components/ScoreBreakdownSheet'
 import './index.less'
 
-const TODAY = process.env.TARO_APP_DEFAULT_DATE || etToday()
-const zh = () => getLang() === 'zh'
-const fits = (pos: string, base: string) => String(pos || '').toUpperCase().includes(base)
-const slim = (p: any) => ({
-  id: p.id, name: p.name, name_zh: p.name_zh, last_name: p.last_name,
-  position: p.position, position_zh: p.position_zh, headshot_url: p.headshot_url,
-  team: p.team, pts: p.pts, reb: p.reb, ast: p.ast, stl: p.stl, blk: p.blk, min: p.min, salary: p.salary,
-})
+interface DayOption {
+  date: string
+  total: number
+  live: number
+  pre: number
+  final: number
+  hasDraft?: boolean
+  statusTagZh: string
+  statusTagEn: string
+}
 
-export default function Lineup() {
-  useTabPage('lineup')
-  const initSaved = useMemo(() => loadLineup(), [])
+export default function Daily5Page() {
+  const lang = useTabPage('daily5')
+  const zh = lang === 'zh'
+  const router = useRouter()
+
   const [auth, setAuth] = useState(() => loadAuthSession())
-  const [slots, setSlots] = useState<Partial<Record<Slot, any>>>(initSaved.slots || {})
-  const [locked, setLocked] = useState<boolean>(!!initSaved.locked)
-  const [cap, setCap] = useState<number>(() => loadCap())
-  const [room, setRoom] = useState<RoomState>(() => loadRoom())
+  const [todayEt, setTodayEt] = useState(() => etToday())
   const [groups, setGroups] = useState<any[]>([])
-  const [roomSheetOpen, setRoomSheetOpen] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [open, setOpen] = useState<Slot | null>(null)
-  const [aiOpen, setAiOpen] = useState(false)
 
+  // Determine initial room & date from URL params (Taro router OR H5 hash) or account-scoped active context
+  const initCtx = useMemo(() => {
+    const p: any = { ...(router?.params || {}) }
+    if (typeof window !== 'undefined' && window.location?.hash) {
+      const qIdx = window.location.hash.indexOf('?')
+      if (qIdx >= 0) {
+        const sp = new URLSearchParams(window.location.hash.slice(qIdx + 1))
+        if (!p.roomId && sp.get('roomId')) p.roomId = sp.get('roomId')
+        if (!p.gameDate && sp.get('gameDate')) p.gameDate = sp.get('gameDate')
+      }
+    }
+    const saved = loadActiveContext()
+    let roomId: number | null = saved?.roomId ?? null
+    let room: RoomState = saved?.room || soloRoomState()
+    if (p.roomId === 'solo') {
+      roomId = null
+      room = soloRoomState()
+    } else if (p.roomId && /^\d+$/.test(String(p.roomId))) {
+      roomId = Number(p.roomId)
+      if (room.id !== roomId) room = { id: roomId, code: '', name: '好友房间', salary_cap: DEFAULT_SALARY_CAP }
+    }
+    const gDate = (p.gameDate && /^\d{4}-\d{2}-\d{2}$/.test(p.gameDate))
+      ? p.gameDate
+      : (saved?.gameDate || '')
+    return { roomId, room, gameDate: gDate }
+  }, [])
+
+  const [room, setRoom] = useState<RoomState>(initCtx.room)
+  const [gameDate, setGameDate] = useState<string>(initCtx.gameDate)
+  const [slots, setSlots] = useState<Partial<Record<Slot, any>>>({})
+  const [serverLineup, setServerLineup] = useState<any>(null)
+  const [matchupData, setMatchupData] = useState<any>(null)
+  const [editingLocked, setEditingLocked] = useState(false)
+  const [guestPreviewMode, setGuestPreviewMode] = useState(false)
+
+  const [loadingContext, setLoadingContext] = useState(true)
+  const [loadErr, setLoadErr] = useState('')
+  const [membershipError, setMembershipError] = useState('')
+  const [pollErr, setPollErr] = useState('')
+  const [lastCheckedAt, setLastCheckedAt] = useState<string>('')
+  const [locking, setLocking] = useState(false)
+  const [scoreFlash, setScoreFlash] = useState(false)
+
+  // Schedule & player pool
+  const [allPlayers, setAllPlayers] = useState<any[]>([])
+  const [rangeGames, setRangeGames] = useState<any[]>([])
+  const [dayGames, setDayGames] = useState<any[]>([])
+  const [gamesLoaded, setGamesLoaded] = useState(false)
+
+  // Sheets & modals (strictly single overlay at a time)
+  const [roomSheetOpen, setRoomSheetOpen] = useState(false)
+  const [dateSheetOpen, setDateSheetOpen] = useState(false)
+  const [capSheetOpen, setCapSheetOpen] = useState(false)
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false)
+  const [smartFillOpen, setSmartFillOpen] = useState(false)
+  const [fullBoardOpen, setFullBoardOpen] = useState(false)
+  const [soloCopyPreview, setSoloCopyPreview] = useState<Partial<Record<Slot, any>> | null>(null)
+  const [guestConflict, setGuestConflict] = useState<Partial<Record<Slot, any>> | null>(null)
+  const [legacyCandidate, setLegacyCandidate] = useState<Partial<Record<Slot, any>> | null>(null)
+  const [flashBanner, setFlashBanner] = useState<{ text: string; actionText?: string; actionUrl?: string } | null>(null)
+  const [inspectSlot, setInspectSlot] = useState<{ slotLabelText: string; player: any; box: any; score: any } | null>(null)
+
+  // Smart Fill options
+  const [sfStrategy, setSfStrategy] = useState<AiStrategy>('balanced')
+  const [sfReplaceAll, setSfReplaceAll] = useState(false)
+  const [sfSkipInjured, setSfSkipInjured] = useState(true)
+  const [sfVariation, setSfVariation] = useState(0)
+
+  // Monotonic request sequence to guarantee Room A stale responses NEVER overwrite Room B!
+  const reqSeqRef = useRef(0)
+  const prevScoreRef = useRef<number | null>(null)
+  const prevRankRef = useRef<number | null>(null)
+  const initialScoreLoadedRef = useRef(false)
+
+  const cap = room.id ? (Number(room.salary_cap) || DEFAULT_SALARY_CAP) : DEFAULT_SALARY_CAP
+  const activeRules = useMemo(() => normalizeRules(room.id ? (matchupData?.rules || room.rules) : undefined), [room, matchupData?.rules])
+
+  // Load meta, players, and schedule range (-3d .. +13d ET)
+  const loadBaseData = async (fresh = false) => {
+    try {
+      const m = await loadMeta(fresh)
+      const tEt = m?.today_et || etToday()
+      setTodayEt(tEt)
+      const [gRes, pRes] = await Promise.all([
+        api.gamesRange(addDays(tEt, -3), addDays(tEt, 13), fresh),
+        api.allPlayers(),
+      ])
+      const gs: any[] = gRes?.games || []
+      setRangeGames(gs)
+      setAllPlayers(pRes?.players || [])
+      setGamesLoaded(true)
+
+      // Pick default gameDate if none chosen yet
+      if (!gameDate) {
+        const preGames = gs.filter((g) => (g.state || g.status) === 'pre' && g.status !== 'postponed' && g.status !== 'canceled')
+        const liveGames = gs.filter((g) => g.state === 'in')
+        const chosen = liveGames[0]?.date || preGames[0]?.date || tEt
+        setGameDate(chosen)
+      }
+    } catch (_) {
+      setGamesLoaded(true)
+      if (!gameDate) setGameDate(etToday())
+    }
+  }
+
+  useEffect(() => {
+    loadBaseData(false)
+  }, [])
+
+  // Build available game day options from rangeGames
+  const dayOptions = useMemo<DayOption[]>(() => {
+    const byDate = new Map<string, DayOption>()
+    const draftDates = new Set(listDraftDatesForRoom(room.id ?? null))
+    for (const g of rangeGames) {
+      const d = String(g.date || '').slice(0, 10)
+      if (!d) continue
+      const cur = byDate.get(d) || { date: d, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(d), statusTagZh: '', statusTagEn: '' }
+      cur.total++
+      const st = String(g.state || g.status || '').toLowerCase()
+      if (st === 'in' || st === 'live') cur.live++
+      else if (st === 'final') cur.final++
+      else if (g.status !== 'postponed' && g.status !== 'canceled') cur.pre++
+      byDate.set(d, cur)
+    }
+    if (gameDate && !byDate.has(gameDate)) {
+      byDate.set(gameDate, { date: gameDate, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(gameDate), statusTagZh: '无赛程', statusTagEn: 'No games' })
+    }
+    return Array.from(byDate.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((item) => {
+        if (item.live > 0) return { ...item, statusTagZh: '进行中', statusTagEn: 'Live' }
+        if (item.pre > 0) return { ...item, statusTagZh: '可选', statusTagEn: 'Open' }
+        if (item.final > 0) return { ...item, statusTagZh: '已完赛', statusTagEn: 'Final' }
+        return { ...item, statusTagZh: '无赛程', statusTagEn: 'Off' }
+      })
+  }, [rangeGames, room.id, gameDate])
+
+  // Load room + date context atomically with reqSeq guard
+  const fetchRoomDateContext = async (targetRoom: RoomState, targetDate: string, opts?: { silent?: boolean; currentAuth?: any }) => {
+    if (!targetDate) return
+    const seq = ++reqSeqRef.current
+    const curAuth = opts?.currentAuth !== undefined ? opts.currentAuth : loadAuthSession()
+
+    if (!opts?.silent) {
+      setLoadingContext(true)
+      setLoadErr('')
+      setMembershipError('')
+      setPollErr('')
+      setEditingLocked(false)
+      setGuestPreviewMode(false)
+      setGuestConflict(null)
+      setLegacyCandidate(null)
+      // Immediately clear previous room/day roster to prevent stale data flash (Section 03.3)
+      setServerLineup(null)
+      setMatchupData(null)
+      setSlots({})
+      initialScoreLoadedRef.current = false
+      prevScoreRef.current = null
+      prevRankRef.current = null
+    }
+
+    try {
+      // 1. Fetch day's games
+      const gRes = await api.games(targetDate, !!opts?.silent)
+      if (seq !== reqSeqRef.current) return
+      setDayGames(gRes?.games || [])
+
+      // 2. If signed in, verify membership & groups via /me, then load lineup + matchups
+      let resolvedRoom = targetRoom
+      if (curAuth?.access_token) {
+        const me = await api.me()
+        if (seq !== reqSeqRef.current) return
+        const myGroups: any[] = me?.groups || []
+        setGroups(myGroups)
+
+        if (targetRoom.id) {
+          const matched = myGroups.find((g) => Number(g.id) === Number(targetRoom.id))
+          if (!matched) {
+            setMembershipError(zh ? `你已不再是「${targetRoom.name}」的成员，无法读取或提交该房阵容。` : `You are no longer a member of "${targetRoom.name}".`)
+            setLoadingContext(false)
+            return
+          }
+          resolvedRoom = {
+            id: matched.id,
+            code: matched.invite_code,
+            name: matched.name,
+            salary_cap: Number(matched.salary_cap) || DEFAULT_SALARY_CAP,
+            role: matched.role,
+            rules: matched.rules,
+            member_count: matched.member_count,
+            has_locked_history: !!matched.has_locked_history,
+          }
+          setRoom(resolvedRoom)
+        }
+        saveActiveContext({ roomId: resolvedRoom.id ?? null, room: resolvedRoom, gameDate: targetDate })
+
+        const [luRes, muRes] = await Promise.all([
+          api.getLineup(targetDate, resolvedRoom.id ?? null),
+          api.matchups(targetDate, resolvedRoom.id ?? null),
+        ])
+        if (seq !== reqSeqRef.current) return
+
+        setServerLineup(luRes)
+        setMatchupData(muRes)
+        setLastCheckedAt(localTime(muRes?.checked_at || new Date().toISOString()))
+        setPollErr('')
+
+        // Detect score/rank delta for gentle 250ms highlight (not on initial load!)
+        const myE = (muRes?.entries || []).find((e: any) => e.is_me && e.locked)
+        if (myE) {
+          const newScore = Number(myE.score || 0)
+          const newRank = myE.rank ?? myE.provisional_rank ?? null
+          if (initialScoreLoadedRef.current && prevScoreRef.current !== null && newScore !== prevScoreRef.current) {
+            setScoreFlash(true)
+            setTimeout(() => setScoreFlash(false), 300)
+          }
+          if (initialScoreLoadedRef.current && prevRankRef.current !== null && newRank !== null && newRank < prevRankRef.current) {
+            Taro.showToast({ title: zh ? `排名升至第 ${newRank} 名` : `Moved up to #${newRank}`, icon: 'none' })
+          }
+          prevScoreRef.current = newScore
+          prevRankRef.current = newRank
+          initialScoreLoadedRef.current = true
+          if (muRes?.is_final) markSettledSeen(resolvedRoom.id ?? null, targetDate)
+        }
+
+        // Check local edit copy if locked, or local draft if unlocked
+        if (luRes?.locked) {
+          const copy = loadEditCopy(resolvedRoom.id ?? null, targetDate)
+          if (copy && Object.keys(copy).length > 0 && !opts?.silent) {
+            setSlots(copy)
+            setEditingLocked(true)
+          } else if (!editingLocked) {
+            setSlots(luRes.slots || {})
+          }
+          // Check if guest had a pre-login draft for solo on this date -> show conflict notice, never auto-overwrite
+          if (!resolvedRoom.id && !opts?.silent) {
+            const gDraft = loadGuestDraft(targetDate)
+            if (Object.keys(gDraft.slots || {}).length > 0) {
+              setGuestConflict(gDraft.slots)
+            }
+          }
+        } else {
+          // Not locked on server: merge local scoped draft (preferred for in-progress picks) or server draft
+          const localDraft = loadScopedDraft(resolvedRoom.id ?? null, targetDate)
+          const remoteHasSlots = luRes?.slots && Object.keys(luRes.slots).length > 0
+          const localHasSlots = Object.keys(localDraft.slots || {}).length > 0
+
+          if (localHasSlots) {
+            setSlots(localDraft.slots)
+          } else if (remoteHasSlots) {
+            setSlots(luRes.slots)
+            saveScopedDraft(resolvedRoom.id ?? null, targetDate, luRes.slots)
+          } else {
+            setSlots({})
+            // If solo, check guest pre-login draft or legacy lineup:v2
+            if (!resolvedRoom.id && !opts?.silent) {
+              const gDraft = loadGuestDraft(targetDate)
+              if (Object.keys(gDraft.slots || {}).length > 0) {
+                setGuestConflict(gDraft.slots)
+              } else {
+                const legacy = getLegacyImportCandidate(targetDate)
+                if (legacy) setLegacyCandidate(legacy)
+              }
+            }
+          }
+        }
+      } else {
+        // Guest mode: always solo room locally
+        if (targetRoom.id) {
+          resolvedRoom = soloRoomState()
+          setRoom(resolvedRoom)
+        }
+        saveActiveContext({ roomId: null, room: resolvedRoom, gameDate: targetDate })
+        const draft = loadScopedDraft(null, targetDate, 'guest')
+        setSlots(draft.slots || {})
+        if (Object.keys(draft.slots || {}).length === 0 && !opts?.silent) {
+          const legacy = getLegacyImportCandidate(targetDate)
+          if (legacy) setLegacyCandidate(legacy)
+        }
+      }
+    } catch (e: any) {
+      if (seq !== reqSeqRef.current) return
+      const msg = e?.message || (zh ? '未能读取这个房间' : 'Failed to load room')
+      if (e?.status === 403) {
+        setMembershipError(msg)
+      } else if (opts?.silent) {
+        setPollErr(zh ? '更新失败 · 重试' : 'Update failed · Retry')
+      } else {
+        setLoadErr(msg)
+      }
+    } finally {
+      if (seq === reqSeqRef.current && !opts?.silent) {
+        setLoadingContext(false)
+      }
+    }
+  }
+
+  // Reload whenever room.id, gameDate, or auth session changes
+  useEffect(() => {
+    if (!gameDate) return
+    fetchRoomDateContext(room, gameDate, { currentAuth: auth })
+  }, [room.id, gameDate, auth?.access_token])
+
+  // Sync URL query params (?roomId=...&gameDate=...) when deep-linked while LineupPage is already mounted (H5 hashchange / Taro reuse)
+  const applyExplicitRouteParams = useCallback(() => {
+    let pRoomId = ''
+    let pDate = ''
+    if (typeof window !== 'undefined' && window.location?.hash) {
+      const hash = window.location.hash
+      if (!hash.startsWith('#/pages/lineup/index')) return { hasExplicit: false, changed: false }
+      const qIdx = hash.indexOf('?')
+      if (qIdx >= 0) {
+        const sp = new URLSearchParams(hash.slice(qIdx + 1))
+        pRoomId = sp.get('roomId') || ''
+        pDate = sp.get('gameDate') || ''
+      }
+    } else {
+      const rp: any = Taro.getCurrentInstance().router?.params || {}
+      pRoomId = rp.roomId ? String(rp.roomId) : ''
+      pDate = rp.gameDate ? String(rp.gameDate) : ''
+    }
+    let hasExplicit = false
+    let changed = false
+    if (pRoomId === 'solo') {
+      hasExplicit = true
+      if (room.id !== null) { setRoom(soloRoomState()); changed = true }
+    } else if (pRoomId && /^\d+$/.test(pRoomId)) {
+      hasExplicit = true
+      const numId = Number(pRoomId)
+      if (numId !== room.id) {
+        const known = groups.find((g) => Number(g.id) === numId)
+        setRoom(known ? {
+          id: known.id,
+          code: known.invite_code,
+          name: known.name,
+          salary_cap: Number(known.salary_cap) || DEFAULT_SALARY_CAP,
+          role: known.role,
+          rules: known.rules,
+          member_count: known.member_count,
+          has_locked_history: !!known.has_locked_history,
+        } : { id: numId, code: '', name: '好友房间', salary_cap: DEFAULT_SALARY_CAP })
+        changed = true
+      }
+    }
+    if (pDate && /^\d{4}-\d{2}-\d{2}$/.test(pDate)) {
+      hasExplicit = true
+      if (pDate !== gameDate) { setGameDate(pDate); changed = true }
+    }
+    return { hasExplicit, changed }
+  }, [room.id, gameDate, groups])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onHash = () => { applyExplicitRouteParams() }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [applyExplicitRouteParams])
+
+  // Refresh on returning from Picker / Room / Login / Foreground
   useDidShow(() => {
     const nextAuth = loadAuthSession()
-    setAuth((prev) => (prev?.access_token === nextAuth?.access_token ? prev : nextAuth))
-    setRoom(loadRoom())
+    const authChanged = nextAuth?.access_token !== auth?.access_token
+    if (authChanged) setAuth(nextAuth)
+
+    const flash = consumeFlashNotice()
+    if (flash) setFlashBanner(flash)
+
+    // Explicit URL params take precedence over storedCtx if navigated via deep link
+    const routeSync = applyExplicitRouteParams()
+    if (routeSync.changed) return
+
+    // Check if another page updated active context (e.g., created/joined a room!)
+    if (!routeSync.hasExplicit) {
+      const storedCtx = loadActiveContext(currentAccountKey())
+      if (storedCtx && (storedCtx.roomId !== (room.id ?? null) || (storedCtx.gameDate && storedCtx.gameDate !== gameDate))) {
+        setRoom(storedCtx.room)
+        if (storedCtx.gameDate) setGameDate(storedCtx.gameDate)
+        return
+      }
+    }
+
+    if (!gameDate) return
+    // Sync local draft or edit copy edited on Picker/Player page immediately
+    if (editingLocked) {
+      const copy = loadEditCopy(room.id ?? null, gameDate)
+      if (copy) setSlots(copy)
+    } else if (!serverLineup?.locked) {
+      const draft = loadScopedDraft(room.id ?? null, gameDate)
+      setSlots(draft.slots || {})
+    } else {
+      // Locked & live/pending: silent foreground refresh
+      fetchRoomDateContext(room, gameDate, { silent: true, currentAuth: nextAuth })
+    }
   })
 
-  const rule = useMemo(() => loadRule(), [])
-  const allPlayersQ = useFetch(() => api.allPlayers(), [])
-  const games = useFetch(() => api.gamesRange(TODAY, addDays(TODAY, 13)), [])
+  // Polling: 60s when live, missing_stats, or locked pending near tip-off; stops on final!
+  const settlementStatus: 'pending' | 'live' | 'missing_stats' | 'final' = matchupData?.settlement_status || 'pending'
+  const isFinal = !!matchupData?.is_final
+  const isMyLocked = !!serverLineup?.locked
+  const entries: any[] = matchupData?.entries || []
+  const myEntry = entries.find((e) => e.is_me && (e.locked || guestPreviewMode)) || null
 
-  const pre = (games.data?.games || []).filter((g: any) => (g.state || g.status) === 'pre' || g.status === 'scheduled')
-  const night = pre.length ? pre[0].date : null
-  const tonight = pre.filter((g: any) => g.date === night)
-  const gameDay = night || TODAY
-  const startedTeamIds = useMemo(() => {
-    const s = new Set<number>()
-    for (const g of (games.data?.games || [])) {
-      if (g.date === gameDay && g.state !== 'pre' && g.status !== 'scheduled') {
-        if (g.home?.id) s.add(Number(g.home.id))
-        if (g.away?.id) s.add(Number(g.away.id))
-      }
-    }
-    return s
-  }, [games.data, gameDay])
+  const shouldPoll = !isFinal && !!auth?.access_token && (
+    settlementStatus === 'live' ||
+    settlementStatus === 'missing_stats' ||
+    (isMyLocked && gameDate === todayEt)
+  )
 
-  const loadRoomLineup = async (targetRoom: RoomState) => {
-    setRoom(targetRoom)
-    saveRoom(targetRoom)
-    if (targetRoom.salary_cap) setCap(targetRoom.salary_cap)
-    if (!auth?.access_token) return
-    try {
-      const remote = await api.getLineup(gameDay, targetRoom.id)
-      if (remote?.slots && Object.keys(remote.slots).length > 0) {
-        setSlots(remote.slots)
-        setLocked(!!remote.locked)
-        saveLineup({ date: gameDay, locked: !!remote.locked, slots: remote.slots })
-      } else {
-        setSlots({})
-        setLocked(false)
-        saveLineup({ date: gameDay, locked: false, slots: {} })
-      }
-    } catch (_) { /* keep current draft on error */ }
+  useEffect(() => {
+    if (!shouldPoll || !gameDate) return
+    const timer = setInterval(() => {
+      fetchRoomDateContext(room, gameDate, { silent: true })
+    }, 60_000)
+    return () => clearInterval(timer)
+  }, [shouldPoll, room.id, gameDate, auth?.access_token])
+
+  // Lineup validation
+  const validation = useMemo(
+    () => validateLineup(slots, cap, dayGames, gameDate),
+    [slots, cap, dayGames, gameDate],
+  )
+
+  // Check if user missed the day (not locked, day has games, cannot form any valid 5-player lineup with remaining pre-games)
+  const dayMissed = useMemo(() => {
+    if (isMyLocked || !gamesLoaded || dayGames.length === 0 || allPlayers.length === 0) return false
+    return !canFormAnyValidLineup(allPlayers, dayGames, gameDate, cap)
+  }, [isMyLocked, gamesLoaded, dayGames, allPlayers, gameDate, cap])
+
+  const noGamesOnDay = gamesLoaded && dayGames.length === 0 && !isMyLocked
+
+  // Next playable game day (for B3 "选下一比赛日" or missed day)
+  const nextPlayableDay = useMemo(() => {
+    const future = dayOptions.find((d) => d.date > gameDate && d.pre > 0)
+    return future?.date || dayOptions.find((d) => d.date !== gameDate && d.pre > 0)?.date || null
+  }, [dayOptions, gameDate])
+
+  // Same-day Solo draft available to copy into an empty room (Section 04 A3.5)
+  const sameDaySoloDraft = useMemo(() => {
+    if (!room.id || isMyLocked || validation.filledCount > 0 || !gameDate) return null
+    const soloDraft = loadScopedDraft(null, gameDate)
+    const cnt = ORDERED_SLOTS.filter((s) => soloDraft.slots?.[s.key]?.id).length
+    return cnt > 0 ? { slots: soloDraft.slots, count: cnt } : null
+  }, [room.id, isMyLocked, validation.filledCount, gameDate])
+
+  // Smart Fill live preview computation
+  const smartFillPreview = useMemo(() => {
+    if (!smartFillOpen) return null
+    return smartFillLineup(allPlayers, dayGames, gameDate, slots, cap, {
+      strategy: sfStrategy,
+      keepExisting: !sfReplaceAll,
+      skipInjured: sfSkipInjured,
+      variation: sfVariation,
+    })
+  }, [smartFillOpen, allPlayers, dayGames, gameDate, slots, cap, sfStrategy, sfReplaceAll, sfSkipInjured, sfVariation])
+
+  // ---- Actions ----
+
+  const openPickerFor = (targetSlot: Slot, mode: 'fill' | 'replace') => {
+    if (!gameDate) return
+    savePickerContext({
+      roomId: room.id ?? null,
+      roomName: room.id ? room.name : (zh ? '个人单排' : 'Solo'),
+      gameDate,
+      cap,
+      slot: targetSlot,
+      mode,
+      editingLocked,
+      source: 'roster',
+    })
+    go('/pages/picker/index')
   }
 
-  const handleSelectRoom = async (groupId: number | null) => {
+  const handleSelectRoom = (groupId: number | null) => {
     if (groupId === null) {
-      await loadRoomLineup({ id: null, code: '', name: '个人单排', salary_cap: 185_000_000 })
+      setRoom(soloRoomState())
       return
     }
-    const matched = groups.find((g) => g.id === groupId)
-    if (matched) {
-      await loadRoomLineup({
-        id: matched.id,
-        code: matched.invite_code,
-        name: matched.name,
-        salary_cap: Number(matched.salary_cap) || 185_000_000,
-        role: matched.role,
-        rules: matched.rules,
+    const g = groups.find((x) => Number(x.id) === Number(groupId))
+    if (g) {
+      setRoom({
+        id: g.id,
+        code: g.invite_code,
+        name: g.name,
+        salary_cap: Number(g.salary_cap) || DEFAULT_SALARY_CAP,
+        role: g.role,
+        rules: g.rules,
+        member_count: g.member_count,
+        has_locked_history: !!g.has_locked_history,
       })
     }
   }
 
-  const handleRoomReady = async (g: any) => {
-    setGroups((prev) => [g, ...prev.filter((x) => x.id !== g.id)])
-    await loadRoomLineup({
-      id: g.id,
-      code: g.invite_code,
-      name: g.name,
-      salary_cap: Number(g.salary_cap) || 185_000_000,
-      role: g.role,
-      rules: g.rules,
-    })
-  }
-
-  // Sync active room and saved lineup from backend when signed in
-  useEffect(() => {
-    if (!auth?.access_token) return
-    let active = true
-    ;(async () => {
-      try {
-        const me = await api.me()
-        const list: any[] = me?.groups || []
-        if (active) setGroups(list)
-        let activeRoom = room
-        if (room.id) {
-          const matched = list.find((g) => g.id === room.id)
-          if (matched) {
-            activeRoom = {
-              id: matched.id,
-              code: matched.invite_code,
-              name: matched.name,
-              salary_cap: Number(matched.salary_cap) || cap,
-              role: matched.role,
-              rules: matched.rules,
-            }
-          } else {
-            activeRoom = { id: null, code: '', name: '个人单排', salary_cap: 185_000_000 }
-          }
-          if (active) {
-            setRoom(activeRoom)
-            saveRoom(activeRoom)
-            if (activeRoom.salary_cap) setCap(activeRoom.salary_cap)
-          }
-        }
-        const remote = await api.getLineup(gameDay, activeRoom.id)
-        if (active && remote?.slots && Object.keys(remote.slots).length > 0) {
-          setSlots(remote.slots)
-          setLocked(!!remote.locked)
-          saveLineup({ date: gameDay, locked: !!remote.locked, slots: remote.slots })
-        }
-      } catch (_) { /* keep local draft on offline/error */ }
-    })()
-    return () => { active = false }
-  }, [gameDay, auth?.access_token])
-
-  useEffect(() => {
-    saveLineup({ date: gameDay, locked, slots })
-  }, [slots, locked, gameDay])
-
-  useEffect(() => {
-    saveCap(cap)
-  }, [cap])
-
-  const picked = SLOTS.map((s) => slots[s.key]).filter(Boolean)
-  const spent = picked.reduce((s, p) => s + (Number(p.salary) || 0), 0)
-  const remain = cap - spent
-  const overCap = spent > cap
-  const pctUsed = Math.min(100, Math.round((spent / cap) * 100))
-
-  const estTotalScore = picked.reduce((sum, p) => {
-    return sum + calcPlayerScore({
-      min: Number(p.min) || 0, pts: Number(p.pts) || 0, reb: Number(p.reb) || 0,
-      ast: Number(p.ast) || 0, stl: Number(p.stl) || 0, blk: Number(p.blk) || 0,
-      tov: 0, fg3m: 0, fg: '0/0', status: 'final', statusText: '',
-    }, rule).total
-  }, 0)
-
-  const syncToServer = async (nextSlots: Partial<Record<Slot, any>>, nextLocked: boolean) => {
-    if (!auth?.access_token) return true
+  const executeLock = async () => {
+    if (locking) return
     const slotIds: Record<string, number> = {}
-    LINEUP_SLOTS.forEach((s) => {
-      const p = nextSlots[s.key]
-      if (p?.id) slotIds[s.key] = Number(p.id)
+    ORDERED_SLOTS.forEach((s) => {
+      if (slots[s.key]?.id) slotIds[s.key] = Number(slots[s.key].id)
     })
-    setSaving(true)
+    setLocking(true)
     try {
-      await api.saveLineup({ date: gameDay, group_id: room.id ?? null, slots: slotIds, locked: nextLocked })
-      return true
+      await api.saveLineup({
+        date: gameDate,
+        group_id: room.id ?? null,
+        slots: slotIds,
+        locked: true,
+      })
+      clearEditCopy(room.id ?? null, gameDate)
+      clearScopedDraft(room.id ?? null, gameDate)
+      setEditingLocked(false)
+      Taro.showToast({ title: zh ? '已锁阵参赛' : 'Lineup locked', icon: 'success' })
+      // In-place transition to Pending / Live (extra 0 taps!)
+      await fetchRoomDateContext(room, gameDate, { silent: false })
     } catch (e: any) {
-      Taro.showToast({ title: e?.message || '保存失败', icon: 'none', duration: 3000 })
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleAutoFill = () => {
-    const pool = allPlayersQ.data?.players || []
-    if (!pool.length) return
-    const auto = buildAutoLineup(pool, cap, 0)
-    const slimmed: Partial<Record<Slot, any>> = {}
-    LINEUP_SLOTS.forEach((s) => { if (auto[s.key]) slimmed[s.key] = slim(auto[s.key]) })
-    setSlots(slimmed)
-    setLocked(false)
-    Taro.showToast({ title: zh() ? '已按薪资帽智能凑满 5 人' : 'Auto-filled 5 players under cap', icon: 'none' })
-  }
-
-  const handleLock = async () => {
-    if (saving) return
-    if (picked.length < 5) {
-      Taro.showToast({ title: zh() ? `请先选满 5 名球员 (${picked.length}/5)` : `Pick 5 players first (${picked.length}/5)`, icon: 'none' })
-      return
-    }
-    if (overCap) {
-      Taro.showToast({ title: zh() ? `薪资超出上限 ${money(Math.abs(remain))}，请换人` : `Over cap by ${money(Math.abs(remain))}`, icon: 'none' })
-      return
-    }
-    if (!auth?.access_token) {
-      setLocked(true)
+      // Timeout / network recovery: verify server lineup before telling user to retry (Section 04 A3.2)
+      if (!e?.status) {
+        try {
+          const check = await api.getLineup(gameDate, room.id ?? null)
+          const same = check?.locked && ORDERED_SLOTS.every((s) => Number(check.slots?.[s.key]?.id || 0) === (slotIds[s.key] || 0))
+          if (same) {
+            clearEditCopy(room.id ?? null, gameDate)
+            clearScopedDraft(room.id ?? null, gameDate)
+            setEditingLocked(false)
+            Taro.showToast({ title: zh ? '已确认锁阵成功' : 'Lock confirmed', icon: 'success' })
+            await fetchRoomDateContext(room, gameDate, { silent: false })
+            return
+          }
+        } catch (_) {}
+      }
+      // If editing a locked lineup failed at tip-off boundary, restore official server lineup
+      if (editingLocked && e?.status === 400 && String(e?.message || '').includes('已开始')) {
+        clearEditCopy(room.id ?? null, gameDate)
+        setEditingLocked(false)
+        setSlots(serverLineup?.slots || {})
+      }
       Taro.showModal({
-        title: zh() ? '已本地锁阵' : 'Saved Locally',
-        content: IS_WEAPP
-          ? (zh() ? '登录账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in to sync your lineup to rooms.')
-          : (zh() ? '登录 Google 账号后可将阵容同步至好友房间并参与真实赛况计分。' : 'Sign in with Google to sync your lineup to rooms.'),
-        confirmText: zh() ? (IS_WEAPP ? '去登录' : 'Google 登录') : 'Sign in',
-        cancelText: zh() ? '先看计分' : 'Later',
-      }).then((r) => { if (r.confirm) promptSignIn() })
+        title: zh ? '未能锁阵' : 'Could not lock lineup',
+        content: e?.message || (zh ? '网络异常，本地阵容已保留，请重试。' : 'Network error. Your draft is preserved.'),
+        showCancel: false,
+        confirmText: zh ? '知道了' : 'OK',
+      })
+    } finally {
+      setLocking(false)
+    }
+  }
+
+  const handlePrimaryLockTap = () => {
+    if (!validation.canLock) return
+    if (!auth?.access_token) {
+      // Guest -> save ReturnIntent back to THIS exact roster for review
+      const rName = room.id ? room.name : (zh ? '个人单排' : 'Solo')
+      openLoginWithIntent({
+        action: 'lock_lineup',
+        roomId: room.id ?? null,
+        gameDate,
+        reasonZh: `登录后回到「${rName}」${shortMd(gameDate)}，刚选的 5 人会保留`,
+        reasonEn: `Sign in to return to ${rName} (${shortMd(gameDate)}). Your 5 picks are preserved.`,
+        returnUrl: `/pages/lineup/index?roomId=${room.id ?? 'solo'}&gameDate=${encodeURIComponent(gameDate)}`,
+      })
       return
     }
-    const ok = await syncToServer(slots, true)
-    if (ok) {
-      setLocked(true)
-      Taro.showToast({ title: zh() ? '已锁阵并同步云端！' : 'Lineup locked & synced!', icon: 'success' })
+    // Check explicit "Out / Doubtful" injury risk before locking (Section 04 A3.1)
+    const outWarnings = validation.injuryWarnings.filter((w) => w.level === 'out')
+    if (outWarnings.length > 0) {
+      const names = outWarnings.map((w) => `${fullName(w.player)}（${w.text}）`).join('、')
+      Taro.showModal({
+        title: zh ? '阵容含预计缺阵球员' : 'Injury Risk Warning',
+        content: zh ? `${names} 可能无法出场，是否先去换人？` : `${names} may not play. Swap before locking?`,
+        confirmText: zh ? '仍要锁阵' : 'Lock anyway',
+        cancelText: zh ? '去换人' : 'Swap',
+        success: (r) => {
+          if (r.confirm) executeLock()
+          else openPickerFor(outWarnings[0].slot, 'replace')
+        },
+      })
+      return
+    }
+    executeLock()
+  }
+
+  const handleGuestPreview = async () => {
+    const slotsQs = ORDERED_SLOTS.map((s) => (slots[s.key]?.id ? `${s.key}:${slots[s.key].id}` : '')).filter(Boolean).join(',')
+    if (!slotsQs) return
+    setLoadingContext(true)
+    try {
+      const mu = await api.matchups(gameDate, null, slotsQs)
+      setMatchupData(mu)
+      setGuestPreviewMode(true)
+      setLastCheckedAt(localTime(mu?.checked_at || new Date().toISOString()))
+    } catch (e: any) {
+      Taro.showToast({ title: e?.message || (zh ? '预览加载失败' : 'Preview failed'), icon: 'none' })
+    } finally {
+      setLoadingContext(false)
     }
   }
 
-  const handleUnlock = async () => {
-    if (saving) return
-    const ok = await syncToServer(slots, false)
-    if (ok) setLocked(false)
+  const handleEnterEditLocked = () => {
+    if (!serverLineup?.slots) return
+    const copy: Partial<Record<Slot, any>> = {}
+    ORDERED_SLOTS.forEach((s) => {
+      if (serverLineup.slots[s.key]) copy[s.key] = slimPlayer(serverLineup.slots[s.key])
+    })
+    saveEditCopy(room.id ?? null, gameDate, copy)
+    setSlots(copy)
+    setEditingLocked(true)
   }
 
-  const share = () => {
-    const txt = `${zh() ? '我的今晚阵容' : 'My lineup'} (${gameDay}) · ${money(spent)}\n` +
-      SLOTS.map((s) => `${s.base}: ${slots[s.key] ? `${fullName(slots[s.key])} (${money(slots[s.key].salary)})` : '—'}`).join('\n')
-    Taro.setClipboardData({ data: txt }).then(() => Taro.showToast({ title: zh() ? '已复制，可粘贴分享' : 'Copied to clipboard', icon: 'none' })).catch(() => {})
+  const handleCancelEditLocked = () => {
+    clearEditCopy(room.id ?? null, gameDate)
+    setEditingLocked(false)
+    setSlots(serverLineup?.slots || {})
   }
 
+  const handleClearDraft = () => {
+    setMoreSheetOpen(false)
+    const rName = room.id ? room.name : (zh ? '个人单排' : 'Solo')
+    Taro.showModal({
+      title: zh ? '清空本局草稿？' : 'Clear draft?',
+      content: zh
+        ? `仅清空「${rName} · ${shortMd(gameDate)}」的未锁定名单，不影响其他房间或比赛日。`
+        : `Clear unlocked draft for ${rName} (${shortMd(gameDate)}) only?`,
+      confirmText: zh ? '清空' : 'Clear',
+      confirmColor: '#F87171',
+      success: (r) => {
+        if (!r.confirm) return
+        setSlots({})
+        clearScopedDraft(room.id ?? null, gameDate)
+        Taro.showToast({ title: zh ? '已清空草稿' : 'Draft cleared', icon: 'none' })
+      },
+    })
+  }
+
+  // Share config (WeChat native share uses public invite link/code only)
   useShareAppMessage(() => ({
     title: room.id && room.code
-      ? (zh() ? `我在「${room.name}」选好了今日 NBA 5人阵容，来 PK！` : `I picked my NBA Daily 5 in "${room.name}", come PK!`)
-      : (zh() ? `我的今日 NBA 5人薪资帽阵容 (${picked.length}/5) · 来挑战` : `My NBA Daily 5 Lineup (${picked.length}/5)`),
-    path: room.id && room.code ? `/pages/matchups/index?invite=${encodeURIComponent(room.code)}` : '/pages/lineup/index',
+      ? (zh ? `来「${room.name}」和我比拼今日 NBA 每日 5 人！` : `Join "${room.name}" for NBA Daily 5!`)
+      : (zh ? 'MVB&Kings · 每日 5 人 NBA 实时计分' : 'MVB&Kings · NBA Daily 5'),
+    path: room.id && room.code
+      ? `/pages/room-join/index?code=${encodeURIComponent(room.code)}`
+      : '/pages/lineup/index',
   }))
 
+  // Determine high-level view mode
+  const lockedEntries = entries.filter((e) => e.locked)
+  const unlockedMembers = (matchupData?.members || []).filter((m: any) => !m.has_lineup)
+  const viewMode: 'draft' | 'pending' | 'live' | 'final' | 'missed' | 'offseason' = useMemo(() => {
+    if (guestPreviewMode && myEntry) return 'live'
+    if (editingLocked) return 'draft'
+    if (isMyLocked) {
+      if (isFinal) return 'final'
+      if (settlementStatus === 'live' || settlementStatus === 'missing_stats') return 'live'
+      // Overlay rule: if other room members started scoring while my 5 are pending, show live board + my pending 5
+      if (room.id && lockedEntries.some((e) => (e.live_count || 0) > 0 || (e.final_count || 0) > 0)) return 'live'
+      return 'pending'
+    }
+    if (noGamesOnDay) return 'offseason'
+    if (dayMissed) return 'missed'
+    return 'draft'
+  }, [guestPreviewMode, myEntry, editingLocked, isMyLocked, isFinal, settlementStatus, room.id, lockedEntries, noGamesOnDay, dayMissed])
+
+  // Compact room leaderboard slice (max 4 for small rooms; top 1 + self + closest rivals for >4 rooms)
+  const visibleBoardEntries = useMemo(() => {
+    if (lockedEntries.length <= 4) return lockedEntries
+    const picked: any[] = []
+    const add = (e?: any) => { if (e && !picked.some((x) => x.user_id === e.user_id)) picked.push(e) }
+    const myIdx = lockedEntries.findIndex((e) => e.is_me)
+    add(lockedEntries[0])
+    if (myIdx > 0) add(lockedEntries[myIdx - 1])
+    if (myIdx >= 0) add(lockedEntries[myIdx])
+    if (myIdx >= 0 && myIdx + 1 < lockedEntries.length) add(lockedEntries[myIdx + 1])
+    for (const e of lockedEntries) {
+      if (picked.length >= 4) break
+      add(e)
+    }
+    return picked.sort((a, b) => (a.provisional_rank ?? 99) - (b.provisional_rank ?? 99))
+  }, [lockedEntries])
+
+  // Compute rank & gap copy for B1 / B3
+  const rankSummary = useMemo(() => {
+    if (!room.id || !myEntry || lockedEntries.length === 0) return null
+    const myRank = (isFinal ? myEntry.rank : myEntry.provisional_rank) || 1
+    const total = lockedEntries.length
+    const myScore = Number(myEntry.score || 0)
+    const sameRankCount = lockedEntries.filter((e) => (isFinal ? e.rank : e.provisional_rank) === myRank).length
+    const isTied = sameRankCount > 1
+
+    if (total === 1) {
+      return {
+        rankText: zh ? (isFinal ? '仅本人参赛' : '等其他人参赛') : (isFinal ? 'Only entry' : 'Waiting for others'),
+        gapText: '',
+        keyOpponent: null as any,
+      }
+    }
+
+    // Check if my players haven't started scoring yet while others have
+    const myNotStarted = ORDERED_SLOTS.every((s) => {
+      const st = myEntry.slot_items?.[s.key]?.box?.game_state
+      return !st || st === 'pre' || st === 'none'
+    })
+    if (myNotStarted && !isFinal) {
+      return {
+        rankText: zh ? `暂列 ${myRank} / ${total}` : `#${myRank} / ${total}`,
+        gapText: zh ? '你的球员尚未开赛' : 'Your players tip off later',
+        keyOpponent: lockedEntries.find((e) => !e.is_me) || null,
+      }
+    }
+
+    const myIdx = lockedEntries.findIndex((e) => e.is_me)
+    if (myRank === 1) {
+      const runnerUp = lockedEntries.find((e) => !e.is_me)
+      const lead = runnerUp ? Math.round((myScore - Number(runnerUp.score || 0)) * 10) / 10 : 0
+      return {
+        rankText: isTied
+          ? (zh ? `并列第 1 / ${total}` : `T-1st / ${total}`)
+          : (zh ? `${isFinal ? '最终' : '暂列'} 1 / ${total}` : `${isFinal ? 'Final' : 'Prov.'} 1 / ${total}`),
+        gapText: isTied
+          ? (zh ? `与 ${runnerUp?.nickname || '对手'} 并列第 1` : `Tied for 1st with ${runnerUp?.nickname || 'rival'}`)
+          : runnerUp
+            ? (zh ? `领先 ${runnerUp.nickname} ${lead.toFixed(1)} 分` : `Ahead of ${runnerUp.nickname} by ${lead.toFixed(1)}`)
+            : '',
+        keyOpponent: runnerUp || null,
+      }
+    }
+
+    const ahead = myIdx > 0 ? lockedEntries[myIdx - 1] : lockedEntries[0]
+    const behind = ahead ? Math.round((Number(ahead.score || 0) - myScore) * 10) / 10 : 0
+    return {
+      rankText: isTied
+        ? (zh ? `并列第 ${myRank} / ${total}` : `T-#${myRank} / ${total}`)
+        : (zh ? `${isFinal ? '最终' : '暂列'} ${myRank} / ${total}` : `${isFinal ? 'Final' : 'Prov.'} ${myRank} / ${total}`),
+      gapText: ahead
+        ? (zh ? `距 ${ahead.nickname} ${behind.toFixed(1)} 分` : `${behind.toFixed(1)} behind ${ahead.nickname}`)
+        : '',
+      keyOpponent: ahead || null,
+    }
+  }, [room.id, myEntry, lockedEntries, isFinal, zh])
+
+  // Top contributor for B3 Final
+  const topContributor = useMemo(() => {
+    if (!myEntry?.slot_items) return null
+    let best: { slot: Slot; player: any; box: any; score: any } | null = null
+    for (const s of ORDERED_SLOTS) {
+      const it = myEntry.slot_items[s.key]
+      if (!it?.player) continue
+      if (!best || Number(it.score?.total || 0) > Number(best.score?.total || 0)) {
+        best = { slot: s.key, player: it.player, box: it.box, score: it.score }
+      }
+    }
+    return best
+  }, [myEntry])
+
+  // Missing stats games list
+  const missingGames = useMemo(() => {
+    if (!myEntry?.slot_items) return []
+    const seen = new Map<number, any>()
+    for (const s of ORDERED_SLOTS) {
+      const it = myEntry.slot_items[s.key]
+      if (it?.box?.box_readiness === 'missing_stats' && it.box.game_id) {
+        seen.set(it.box.game_id, { gameId: it.box.game_id, player: it.player, opp: it.box.opponent })
+      }
+    }
+    return Array.from(seen.values())
+  }, [myEntry])
+
+  // Next unstarted game tip-off (for inter-game gap)
+  const nextTipoffText = useMemo(() => {
+    if (!myEntry?.slot_items) return ''
+    let earliest = Infinity
+    let earliestIso = ''
+    for (const s of ORDERED_SLOTS) {
+      const b = myEntry.slot_items[s.key]?.box
+      if (b?.game_state === 'pre' && b.start_time) {
+        const ms = Date.parse(b.start_time)
+        if (Number.isFinite(ms) && ms < earliest) {
+          earliest = ms
+          earliestIso = b.start_time
+        }
+      }
+    }
+    return earliestIso ? smartLocalTipoff(earliestIso, gameDate) : ''
+  }, [myEntry, gameDate])
+
+  // Status badge text in header Row 2
+  const headerStatus = useMemo(() => {
+    if (guestPreviewMode) return { text: zh ? '预览' : 'Preview', cls: 'warn' }
+    if (editingLocked) return { text: zh ? '修改中' : 'Editing', cls: 'warn' }
+    if (viewMode === 'final') return { text: zh ? '已结算' : 'Final', cls: 'final' }
+    if (viewMode === 'live' && settlementStatus === 'missing_stats') return { text: zh ? '待补统计' : 'Missing stats', cls: 'warn' }
+    if (viewMode === 'live') return { text: zh ? '进行中' : 'Live', cls: '' }
+    if (viewMode === 'pending') return { text: zh ? '已锁阵' : 'Locked', cls: 'final' }
+    if (viewMode === 'missed') return { text: zh ? '已错过' : 'Missed', cls: 'dim' }
+    if (viewMode === 'offseason') return { text: zh ? '无赛程' : 'No games', cls: 'dim' }
+    return { text: zh ? '草稿' : 'Draft', cls: 'dim' }
+  }, [guestPreviewMode, editingLocked, viewMode, settlementStatus, zh])
+
+  const roomDisplayName = room.id ? room.name : (zh ? '个人单排' : 'Solo')
+
+  // Helper to render right-column score cell in B1 / B3
+  const renderLiveSlotRight = (slotKey: Slot) => {
+    const it = myEntry?.slot_items?.[slotKey]
+    if (!it) return <Text className='d5-slot-val dim'>—</Text>
+    const b = it.box
+    if (b?.box_readiness === 'missing_stats') return <Text className='d5-slot-val warn'>{zh ? '待统计' : 'TBD'}</Text>
+    if (b?.game_state === 'pre') return <Text className='d5-slot-val dim'>{smartLocalTipoff(b.start_time, gameDate) || (zh ? '未开赛' : 'Pre')}</Text>
+    if (b?.dnp) return <Text className='d5-slot-val dim'>{zh ? '未出场 · 0' : 'DNP · 0'}</Text>
+    const val = Number(it.score?.total || 0).toFixed(1)
+    return <Text className={'d5-slot-val score' + (b?.game_state === 'in' ? ' live' : '')}>{val}</Text>
+  }
+
   return (
-    <View className='page'>
-      <View className='lu-h'>
-        <View className='lu-top-row'>
-          <Text className='lu-title'>{zh() ? <>今晚 <Text className='blue'>5 人首发</Text></> : <>Tonight's <Text className='blue'>Starting 5</Text></>}</Text>
-          <View className='room-pill' onClick={() => setRoomSheetOpen(true)}>
-            <Text className='room-pill-t'>{!room.id && !zh() ? 'Solo Mode' : room.name} ▾</Text>
+    <View className='page d5-page'>
+      {/* Fixed 2-Row Top Bar */}
+      <View className='d5-top'>
+        <View className='d5-top-r1'>
+          <View className='d5-room-trigger' onClick={() => setRoomSheetOpen(true)}>
+            <Text className='d5-room-name'>{roomDisplayName}</Text>
+            <Text className='d5-caret'>▾</Text>
+            {groups.length > 1 && <View className='d5-room-dot' />}
           </View>
+          {room.id ? (
+            <View
+              className='d5-top-link'
+              onClick={() => go(`/pages/room/index?id=${room.id}&date=${encodeURIComponent(gameDate)}`)}
+            >
+              <Text>{zh ? '房间详情 ›' : 'Room ›'}</Text>
+            </View>
+          ) : (
+            <View className='d5-top-link' onClick={() => setRoomSheetOpen(true)}>
+              <Text>{zh ? '和好友玩 ›' : 'Play w/ Friends ›'}</Text>
+            </View>
+          )}
         </View>
-        <Text className='dim small'>
-          {picked.length}/5 · {gameDay} · {locked ? (zh() ? '🔒 已锁阵参与今日计分' : '🔒 Locked for scoring') : (zh() ? '赛前可随时调整' : 'Open before tip-off')}
-        </Text>
+
+        <View className='d5-top-r2'>
+          <View className='d5-date-trigger' onClick={() => setDateSheetOpen(true)}>
+            <Text>{gameDate ? (zh ? `${shortMd(gameDate)} 比赛日` : `Slate ${shortMd(gameDate)}`) : (zh ? '选择比赛日' : 'Select Date')} ▾</Text>
+          </View>
+          <Text className={'d5-state-badge ' + headerStatus.cls}>{headerStatus.text}</Text>
+        </View>
       </View>
 
-      {/* Salary Cap Dashboard */}
-      <View className='cap-card card'>
-        <View className='cap-row'>
-          <View className='row' style={{ gap: '6px' }}>
-            <Text className='dim small'>{zh() ? '薪资帽' : 'Salary Cap'}</Text>
-            <View className={'cap-badge' + (overCap ? ' over' : picked.length === 5 ? ' ok' : '')}>
-              <Text>{overCap ? (zh() ? '超帽' : 'OVER') : picked.length === 5 ? (zh() ? '合规' : 'VALID') : `${picked.length}/5`}</Text>
-            </View>
-          </View>
-          <View className='row' style={{ gap: '6px' }}>
-            {!room.id && (
-              <View className='cap-step' onClick={() => { setCap((c) => Math.max(130_000_000, c - 10_000_000)); setLocked(false) }}>-</View>
-            )}
-            <Text className='cap-nums num'>
-              <Text className={overCap ? 'err' : 'bold'}>{spent ? money(spent) : '$0'}</Text>
-              <Text className='dim'> / {money(cap)}</Text>
+      {/* Flash Notice Banner */}
+      {flashBanner && (
+        <View className='d5-strip info'>
+          <Text className='small flex1' style={{ color: '#56D4F0' }}>{flashBanner.text}</Text>
+          {flashBanner.actionUrl && flashBanner.actionText ? (
+            <Text
+              className='small blue bold'
+              style={{ flexShrink: 0, cursor: 'pointer' }}
+              onClick={() => {
+                const url = flashBanner.actionUrl!
+                setFlashBanner(null)
+                go(url)
+              }}
+            >
+              {flashBanner.actionText} ›
             </Text>
-            {!room.id && (
-              <View className='cap-step' onClick={() => { setCap((c) => Math.min(240_000_000, c + 10_000_000)); setLocked(false) }}>+</View>
-            )}
+          ) : (
+            <Text className='small dim' onClick={() => setFlashBanner(null)}>✕</Text>
+          )}
+        </View>
+      )}
+
+      {/* Lost Membership Guard */}
+      {membershipError ? (
+        <View className='card' style={{ padding: '22px 16px', textAlign: 'center', marginTop: '12px' }}>
+          <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
+            {zh ? '无法访问该房间' : 'Room Unavailable'}
+          </Text>
+          <Text className='dim small' style={{ display: 'block', margin: '8px 0 16px' }}>{membershipError}</Text>
+          <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
+            <View className='btn secondary' onClick={() => setRoomSheetOpen(true)}>
+              <Text>{zh ? '切换房间' : 'Switch Room'}</Text>
+            </View>
+            <View
+              className='btn primary'
+              onClick={() => {
+                setMembershipError('')
+                setRoom(soloRoomState())
+              }}
+            >
+              <Text>{zh ? '回到个人单排' : 'Go to Solo'}</Text>
+            </View>
           </View>
         </View>
-        <View className='cap-track'>
-          <View className={'cap-fill' + (overCap ? ' over' : '')} style={{ width: `${pctUsed}%` }} />
-        </View>
-        <View className='cap-row' style={{ marginTop: '8px' }}>
-          <Text className='dim small num'>
-            {zh() ? '剩余空间: ' : 'Remaining: '}
-            <Text className={overCap ? 'err' : 'orange'}>{overCap ? `-${money(Math.abs(remain))}` : money(remain)}</Text>
+      ) : loadErr ? (
+        <View className='card' style={{ padding: '24px 16px', textAlign: 'center', marginTop: '12px' }}>
+          <Text className='err' style={{ display: 'block', marginBottom: '12px' }}>
+            {zh ? `未能读取这个房间：${loadErr}` : `Failed to load: ${loadErr}`}
           </Text>
-          <Text className='dim small num'>
-            {zh() ? '场均预估: ' : 'Avg Est: '}
-            <Text className='blue bold'>{picked.length ? `${estTotalScore.toFixed(1)} 分` : '—'}</Text>
-          </Text>
+          <View className='btn primary' onClick={() => fetchRoomDateContext(room, gameDate)}>
+            <Text>{zh ? '重试' : 'Retry'}</Text>
+          </View>
         </View>
-      </View>
-
-      {/* Interactive Court */}
-      <View className='court'>
-        <Image className='court-bg' src={asset('/img/court.png')} mode='scaleToFill' />
-        {SLOTS.map((s) => {
-          const p = slots[s.key]
-          const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
-          return (
-            <View key={s.key} className={'slot ' + s.cls} onClick={() => {
-              if (locked) return
-              if (tipLocked) {
-                Taro.showToast({ title: zh() ? `${fullName(p)} 比赛已开始，无法替换` : 'Game already started', icon: 'none' })
-                return
-              }
-              setOpen(s.key)
-            }}>
-              <View className={'slot-c' + (p ? ' filled' : '')}>
-                {p ? <Img src={headshotOf(p)} size={44} /> : <Text className='slot-plus'>+</Text>}
-                {p?.salary ? <Text className='slot-sal num'>{`$${(Number(p.salary) / 1e6).toFixed(1)}M`}</Text> : null}
-              </View>
-              <Text className='slot-l'>{tipLocked ? '🔒 ' : ''}{p ? tableName(p) : s.base}</Text>
+      ) : loadingContext ? (
+        /* Immediate placeholder rows when switching room/date (never leaks previous room's roster) */
+        <View className='card d5-roster'>
+          {ORDERED_SLOTS.map((s) => (
+            <View key={s.key} className='d5-skel-row'>
+              <Text className='d5-slot-code'>{s.key}</Text>
+              <View className='d5-skel-bar' style={{ width: '48%' }} />
+              <View className='d5-skel-bar' style={{ width: '18%' }} />
             </View>
-          )
-        })}
-      </View>
-
-      {/* Action Bar — Single Focused Primary CTA + 2 Clean Utilities */}
-      <View className='lu-actions'>
-        {!locked ? (
-          <>
-            <View className={'btn lg primary lu-primary-cta' + (picked.length === 5 && !overCap ? '' : ' disabled')} onClick={handleLock}>
-              {saving ? (zh() ? '保存中...' : 'Saving...') : (zh() ? `✓ 锁阵 (${picked.length}/5)` : `✓ Lock (${picked.length}/5)`)}
-            </View>
-            <View className='lu-sub-actions'>
-              <View className='btn sm secondary flex1' onClick={handleAutoFill}>{zh() ? '⚡ 凑满' : '⚡ Auto'}</View>
-              <View className='btn sm ai-btn flex1' onClick={() => setAiOpen(true)}>✨ {zh() ? 'AI 选阵' : 'AI Pick'}</View>
-            </View>
-          </>
-        ) : (
-          <>
-            <View className='btn lg primary lu-primary-cta' onClick={() => Taro.redirectTo({ url: '/pages/matchups/index' })}>
-              {zh() ? '查看今日计分 & 好友 PK ›' : 'View Scoring & Friends PK ›'}
-            </View>
-            <View className='lu-sub-actions'>
-              <View className='btn sm ghost flex1' onClick={handleUnlock}>{saving ? '...' : (zh() ? '解锁修改' : 'Unlock')}</View>
-              <View className='btn sm secondary flex1' onClick={share}>{zh() ? '复制分享' : 'Share'}</View>
-            </View>
-          </>
-        )}
-      </View>
-
-      {/* Picked Players (Directly grouped under Court per Gestalt Proximity) */}
-      {picked.length > 0 && (
-        <View className='lu-sec'>
-          <View className='row' style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
-            <Text className='lu-sec-t' style={{ margin: 0 }}>{zh() ? `已选阵容 (${picked.length}/5)` : `Selected (${picked.length}/5)`}</Text>
-            {!locked && (
-              <Text className='dim small' style={{ padding: '4px 6px' }} onClick={() => { setSlots({}); setLocked(false) }}>
-                {zh() ? '清空' : 'Clear'}
+          ))}
+        </View>
+      ) : (
+        /* ===== STATE-DRIVEN MAIN BODY ===== */
+        <View>
+          {/* Guest Preview Mode Banner */}
+          {guestPreviewMode && (
+            <View className='d5-strip warn'>
+              <Text className='small flex1' style={{ color: '#F5A623', fontWeight: 600 }}>
+                {zh ? '预览 · 不参加排名，不写入战绩' : 'Preview · Not ranked or saved to history'}
               </Text>
-            )}
-          </View>
-          {picked.map((p) => {
-            const tipLocked = !!(p?.team?.id && startedTeamIds.has(Number(p.team.id)))
-            return (
-              <PickedCard key={p.id} p={p} locked={locked || tipLocked} tipLocked={tipLocked} onRemove={() => {
-                if (locked || tipLocked) return
-                setSlots((s) => { const n = { ...s }; (Object.keys(n) as Slot[]).forEach((k) => { if (n[k]?.id === p.id) delete n[k] }); return n })
-              }} />
-            )
-          })}
-        </View>
-      )}
+              <Text className='small blue bold' style={{ flexShrink: 0, cursor: 'pointer' }} onClick={() => setGuestPreviewMode(false)}>
+                {zh ? '返回名单' : 'Back to roster'}
+              </Text>
+            </View>
+          )}
 
-      {/* Tonight's Games (Reference Strip Below Roster) */}
-      <View className='lu-sec'>
-        <View className='row' style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
-          <Text className='lu-sec-t' style={{ margin: 0 }}>{zh() ? '今晚比赛' : "Tonight's games"} {night ? <Text className='dim small'>({night} ET)</Text> : null}</Text>
-          <Text className='dim small'>{auth ? (zh() ? '云端同步' : 'Synced') : (zh() ? '本地草稿' : 'Local draft')}</Text>
-        </View>
-        <Loader loading={games.loading && !games.data} error={games.error} onRetry={games.reload} empty={!games.loading && !tonight.length}>
-          <ScrollView scrollX className='tg'>
-            {tonight.map((g: any) => (
-              <View key={g.id} className='tg-i card' onClick={() => go(`/pages/game/index?id=${g.id}`)}>
-                <View className='row'><Img src={logoOf(g.away)} size={18} round={false} /><Text className='tg-n'>{teamName(g.away)}</Text></View>
-                <View className='row'><Img src={logoOf(g.home)} size={18} round={false} /><Text className='tg-n'>{teamName(g.home)}</Text></View>
-                <Text className='blue small num'>{localTime(g.start_time)}</Text>
+          {/* Post-login Guest Draft Conflict Banner */}
+          {guestConflict && (
+            <View className='d5-strip info'>
+              <Text className='small flex1' style={{ color: '#F1F5F9' }}>
+                {isMyLocked
+                  ? (zh ? '云端已有正式锁阵，保留了登录前的本机草稿' : 'Official locked lineup found. Pre-login draft kept.')
+                  : (zh ? `发现登录前的本机草稿（${Object.keys(guestConflict).length} 人）` : `Found pre-login draft (${Object.keys(guestConflict).length} picks)`)}
+              </Text>
+              <View className='row' style={{ gap: '8px', flexShrink: 0 }}>
+                {!isMyLocked && (
+                  <Text
+                    className='small blue bold'
+                    onClick={() => {
+                      setSlots(guestConflict)
+                      saveScopedDraft(null, gameDate, guestConflict)
+                      clearGuestDraft(gameDate)
+                      setGuestConflict(null)
+                    }}
+                  >
+                    {zh ? '使用草稿' : 'Use'}
+                  </Text>
+                )}
+                <Text
+                  className='small dim'
+                  onClick={() => {
+                    clearGuestDraft(gameDate)
+                    setGuestConflict(null)
+                  }}
+                >
+                  {zh ? '忽略' : 'Dismiss'}
+                </Text>
               </View>
-            ))}
-          </ScrollView>
-        </Loader>
-      </View>
-
-      {open && (
-        <Picker
-          slot={open}
-          base={SLOTS.find((s) => s.key === open)!.base}
-          slots={slots}
-          tonight={tonight}
-          maxBudget={remain + (Number(slots[open]?.salary) || 0)}
-          onClose={() => setOpen(null)}
-          onPick={(p) => { setSlots((s) => ({ ...s, [open]: slim(p) })); setLocked(false); setOpen(null) }}
-          onRemove={() => { setSlots((s) => { const n = { ...s }; delete n[open]; return n }); setLocked(false); setOpen(null) }}
-        />
-      )}
-
-      {aiOpen && (
-        <AiSheet
-          slots={slots}
-          tonight={tonight}
-          cap={cap}
-          onClose={() => setAiOpen(false)}
-          onApply={(next) => {
-            const mapped: Partial<Record<Slot, any>> = {}
-            next.forEach((item) => { mapped[item.slot] = slim(item.player) })
-            setSlots(mapped)
-            setLocked(false)
-            setAiOpen(false)
-            Taro.showToast({ title: zh() ? '已应用 AI 推荐阵容' : 'AI lineup applied', icon: 'none' })
-          }}
-        />
-      )}
-
-      <RoomSwitcherSheet
-        open={roomSheetOpen}
-        auth={auth}
-        room={room}
-        groups={groups}
-        onClose={() => setRoomSheetOpen(false)}
-        onSelectRoom={handleSelectRoom}
-        onRoomReady={handleRoomReady}
-      />
-      <BottomNav active='lineup' />
-    </View>
-  )
-}
-
-function PickedCard({ p, locked, tipLocked, onRemove }: { p: any; locked: boolean; tipLocked?: boolean; onRemove: () => void }) {
-  return (
-    <View className='pc card'>
-      <Img src={headshotOf(p)} size={40} />
-      <View className='flex1' onClick={() => go(`/pages/player/index?id=${p.id}`)}>
-        <Text className='pc-n'>{fullName(p)}{tipLocked ? ' 🔒' : ''}</Text>
-        <Text className='dim small'>{teamName(p.team)} · {(zh() && p.position_zh) || p.position}{tipLocked ? (zh() ? ' · 已开赛' : ' · Started') : ''}</Text>
-      </View>
-      <Stats p={p} />
-      {!locked && <Text className='dim pc-x' onClick={onRemove}>✕</Text>}
-    </View>
-  )
-}
-
-const Stats = ({ p }: { p: any }) => (
-  <View className='st'>
-    {['pts', 'reb', 'ast'].map((k) => (
-      <View key={k} className='st-i'>
-        <Text className='st-l'>{k.toUpperCase()}</Text>
-        <Text className={'st-v' + (k === 'pts' ? ' blue' : '')}>{p[k] != null ? stat(k, p[k]) : '—'}</Text>
-      </View>
-    ))}
-    <View className='st-i sal'>
-      <Text className='st-l'>{zh() ? '薪资' : 'SAL'}</Text>
-      <Text className='st-v orange'>{p.salary ? money(p.salary) : '—'}</Text>
-    </View>
-  </View>
-)
-
-function Picker({ slot, base, slots, tonight, maxBudget, onClose, onPick, onRemove }: {
-  slot: Slot; base: string; slots: any; tonight: any[]; maxBudget: number;
-  onClose: () => void; onPick: (p: any) => void; onRemove: () => void
-}) {
-  const q = useFetch(() => api.allPlayers(), [])
-  const [kw, setKw] = useState('')
-  const [pos, setPos] = useState(base)
-  const [onlyTonight, setOnlyTonight] = useState(tonight.length > 0)
-  const [onlyAffordable, setOnlyAffordable] = useState(false)
-  const [team, setTeam] = useState('')
-  const [limit, setLimit] = useState(40)
-  const tonightTeams = useMemo(() => tonight.flatMap((g: any) => [g.away, g.home]), [tonight])
-  const taken = new Set(Object.values(slots).filter(Boolean).map((p: any) => p.id))
-  const k = kw.trim().toLowerCase()
-
-  const filtered = useMemo(() => (q.data?.players || []).filter((p: any) =>
-    (!pos || fits(p.position, pos)) &&
-    (!team || p.team?.abbr === team) &&
-    (!onlyTonight || tonightTeams.some((x: any) => x.id === p.team?.id)) &&
-    (!onlyAffordable || (Number(p.salary) || 0) <= maxBudget) &&
-    (!k || String(p.name).toLowerCase().includes(k) || String(p.name_zh || '').includes(kw.trim())))
-    .sort((a: any, b: any) => (b.pts ?? -1) - (a.pts ?? -1)), [q.data, pos, team, onlyTonight, onlyAffordable, maxBudget, k, kw, tonightTeams])
-  const list = filtered.slice(0, limit)
-
-  return (
-    <View className='sheet-mask' onClick={onClose}>
-      <View className='sheet' onClick={(e) => e.stopPropagation()}>
-        <View className='sheet-h'>
-          <View>
-            <Text className='bold'>{zh() ? `选择 ${base} 位置球员` : `Pick a ${base}`}</Text>
-            <Text className='dim small' style={{ display: 'block' }}>
-              {zh() ? `可用预算: ${money(Math.max(0, maxBudget))}` : `Budget: ${money(Math.max(0, maxBudget))}`}
-            </Text>
-          </View>
-          <View className='row' style={{ gap: '12px', alignItems: 'center' }}>
-            {slots[slot] && <Text className='orange small' onClick={onRemove}>{zh() ? '移除' : 'Remove'}</Text>}
-            <View style={{ padding: '6px 10px', cursor: 'pointer' }} onClick={onClose}>
-              <Text className='dim' style={{ fontSize: '16px' }}>✕</Text>
-            </View>
-          </View>
-        </View>
-        <Input className='search' placeholder={zh() ? '搜索球员（中/英文）' : 'Search players'} value={kw} onInput={(e) => { setKw(e.detail.value); setLimit(40) }} />
-        <ScrollView scrollX className='fchips'>
-          {['', 'G', 'F', 'C'].map((x) => (
-            <View key={x || 'all'} className={'chip' + (pos === x ? ' on' : '')} onClick={() => { setPos(x); setLimit(40) }}>
-              {x || (zh() ? '全部位置' : 'All')}
-            </View>
-          ))}
-          <View className={'chip' + (onlyAffordable ? ' on' : '')} onClick={() => { setOnlyAffordable(!onlyAffordable); setLimit(40) }}>
-            {zh() ? '仅看买得起' : 'Affordable'}
-          </View>
-          {tonight.length > 0 && (
-            <View className={'chip' + (onlyTonight ? ' on' : '')} onClick={() => { setOnlyTonight(!onlyTonight); setTeam(''); setLimit(40) }}>
-              {zh() ? '仅今晚比赛' : 'Tonight only'}
             </View>
           )}
-          {(onlyTonight ? tonightTeams : []).map((x: any) => (
-            <View key={x.id} className={'chip' + (team === x.abbr ? ' on' : '')} onClick={() => { setTeam(team === x.abbr ? '' : x.abbr); setLimit(40) }}>
-              {teamName(x)}
-            </View>
-          ))}
-        </ScrollView>
-        <ScrollView scrollY className='sheet-list'>
-          <Loader loading={q.loading && !q.data} error={q.error} onRetry={q.reload} empty={!q.loading && !list.length}>
-            {list.map((p: any) => {
-              const over = (Number(p.salary) || 0) > maxBudget && !taken.has(p.id)
-              return (
-                <View key={p.id} className={'pk card' + (taken.has(p.id) ? ' taken' : '')} onClick={() => !taken.has(p.id) && onPick(p)}>
-                  <View className='pk-img'><Img src={headshotOf(p)} size={48} /><Image className='pk-logo' src={logoOf(p.team)} /></View>
-                  <View className='flex1'>
-                    <View className='row' style={{ gap: '6px' }}>
-                      <Text className='pc-n'>{fullName(p)}{p.injury_status ? ' 🚑' : ''}</Text>
-                      {over && <Text className='over-tag'>{zh() ? '超预算' : 'Over'}</Text>}
-                    </View>
-                    <Text className='dim small'>{teamName(p.team)} · {(zh() && p.position_zh) || p.position}{p.gp != null ? ` · ${p.gp}${zh() ? '场' : ' GP'}` : ''}</Text>
-                    <Stats p={p} />
-                  </View>
-                  <View className={'pk-add' + (taken.has(p.id) ? ' done' : '')}>{taken.has(p.id) ? '✓' : '+'}</View>
-                </View>
-              )
-            })}
-            {filtered.length > list.length && (
-              <View className='btn sm ghost' style={{ margin: '10px auto', display: 'block', textAlign: 'center' }} onClick={() => setLimit((n) => n + 40)}>
-                <Text>{zh() ? `加载更多 (${list.length}/${filtered.length})` : `Load more (${list.length}/${filtered.length})`}</Text>
+
+          {/* Explicit Legacy Import Candidate (never imports locked) */}
+          {legacyCandidate && !isMyLocked && validation.filledCount === 0 && (
+            <View className='d5-strip info'>
+              <Text className='small flex1' style={{ color: '#F1F5F9' }}>
+                {zh ? `发现旧版本地草稿（${Object.keys(legacyCandidate).length} 人），是否导入？` : `Import previous local draft (${Object.keys(legacyCandidate).length})?`}
+              </Text>
+              <View className='row' style={{ gap: '8px', flexShrink: 0 }}>
+                <Text
+                  className='small blue bold'
+                  onClick={() => {
+                    setSlots(legacyCandidate)
+                    saveScopedDraft(room.id ?? null, gameDate, legacyCandidate)
+                    dismissLegacyImport()
+                    setLegacyCandidate(null)
+                  }}
+                >
+                  {zh ? '导入' : 'Import'}
+                </Text>
+                <Text
+                  className='small dim'
+                  onClick={() => {
+                    dismissLegacyImport()
+                    setLegacyCandidate(null)
+                  }}
+                >
+                  {zh ? '不用' : 'No'}
+                </Text>
               </View>
-            )}
-          </Loader>
-        </ScrollView>
-      </View>
-    </View>
-  )
-}
-
-function AiSheet({ slots, tonight, cap, onClose, onApply }: { slots: Partial<Record<Slot, any>>; tonight: any[]; cap: number; onClose: () => void; onApply: (picks: AiResult['picks']) => void }) {
-  const q = useFetch(() => api.allPlayers(), [])
-  const [strategy, setStrategy] = useState<AiStrategy>('balanced')
-  const [onlyTonight, setOnlyTonight] = useState(tonight.length > 0)
-  const [skipInjured, setSkipInjured] = useState(true)
-  const [respectCap, setRespectCap] = useState(true)
-  const [keepExisting, setKeepExisting] = useState(false)
-  const [variation, setVariation] = useState(0)
-  const [thinking, setThinking] = useState(false)
-  const [result, setResult] = useState<AiResult | null>(null)
-  const existingCount = Object.values(slots).filter(Boolean).length
-
-  useEffect(() => {
-    const players = q.data?.players
-    if (!players || !players.length) return
-    setThinking(true)
-    const timer = setTimeout(() => {
-      const res = generateAiLineup(players, tonight, slots, {
-        strategy, onlyTonight, skipInjured, keepExisting, maxCap: respectCap ? cap : undefined, variation,
-      })
-      setResult(res)
-      setThinking(false)
-    }, 320)
-    return () => clearTimeout(timer)
-  }, [q.data, strategy, onlyTonight, skipInjured, respectCap, keepExisting, cap, variation])
-
-  const activeStrategy = STRATEGIES.find((s) => s.key === strategy)!
-
-  return (
-    <View className='sheet-mask' onClick={onClose}>
-      <View className='sheet ai-sheet' onClick={(e) => e.stopPropagation()}>
-        <View className='sheet-h'>
-          <View className='row' style={{ gap: '6px' }}>
-            <Text className='bold ai-title'>✨ {zh() ? 'AI 智能选阵' : 'AI Lineup Assistant'}</Text>
-          </View>
-          <Text className='dim' onClick={onClose}>✕</Text>
-        </View>
-
-        <ScrollView scrollX className='fchips'>
-          {STRATEGIES.map((s) => (
-            <View key={s.key} className={'chip' + (strategy === s.key ? ' on' : '')} onClick={() => { setStrategy(s.key); setVariation(0) }}>
-              {zh() ? s.zh : s.en}
-            </View>
-          ))}
-        </ScrollView>
-
-        <Text className='dim small ai-desc'>{zh() ? activeStrategy.descZh : activeStrategy.descEn}</Text>
-
-        <View className='ai-opts'>
-          <View className={'chip sm' + (respectCap ? ' on' : '')} onClick={() => setRespectCap(!respectCap)}>
-            {respectCap ? '✓ ' : ''}{zh() ? `符合薪资帽 (${money(cap)})` : `Under ${money(cap)}`}
-          </View>
-          {tonight.length > 0 && (
-            <View className={'chip sm' + (onlyTonight ? ' on' : '')} onClick={() => setOnlyTonight(!onlyTonight)}>
-              {onlyTonight ? '✓ ' : ''}{zh() ? '仅今晚比赛' : 'Tonight only'}
             </View>
           )}
-          <View className={'chip sm' + (skipInjured ? ' on' : '')} onClick={() => setSkipInjured(!skipInjured)}>
-            {skipInjured ? '✓ ' : ''}{zh() ? '避开伤病' : 'Skip injured'}
-          </View>
-          {existingCount > 0 && (
-            <View className={'chip sm' + (keepExisting ? ' on' : '')} onClick={() => setKeepExisting(!keepExisting)}>
-              {keepExisting ? '✓ ' : ''}{zh() ? `保留已选(${existingCount})` : `Keep picked (${existingCount})`}
+
+          {/* One-time Solo -> Room Copy Offer (Section 04 A3.5) */}
+          {sameDaySoloDraft && viewMode === 'draft' && (
+            <View className='d5-strip info'>
+              <Text className='small flex1' style={{ color: '#F1F5F9' }}>
+                {zh ? `你在单排已选 ${sameDaySoloDraft.count} 人，可沿用到本房` : `Reuse your ${sameDaySoloDraft.count} solo picks here`}
+              </Text>
+              <Text
+                className='small blue bold'
+                style={{ flexShrink: 0, cursor: 'pointer' }}
+                onClick={() => setSoloCopyPreview(sameDaySoloDraft.slots)}
+              >
+                {zh ? `沿用单排的 ${sameDaySoloDraft.count} 人 ›` : 'Preview ›'}
+              </Text>
             </View>
           )}
-        </View>
 
-        <ScrollView scrollY className='sheet-list'>
-          <Loader loading={(q.loading && !q.data) || thinking} error={q.error} onRetry={q.reload} empty={!q.loading && !thinking && (!result || !result.picks.length)}>
-            {result && (
-              <View>
-                <View className='ai-sum card'>
-                  <View className='ai-sum-row'>
-                    <Text className='small dim'>{zh() ? '推荐阵容场均合计' : 'Combined averages'}</Text>
-                    <Text className={'small ' + (result.summary.salary > cap ? 'err' : 'orange')}>
-                      {result.summary.salary ? `${money(result.summary.salary)} / ${money(cap)}` : ''}
+          {/* Local Edit Copy Banner when modifying a locked lineup */}
+          {editingLocked && (
+            <View className='d5-strip warn'>
+              <Text className='small flex1' style={{ color: '#F5A623' }}>
+                {zh ? '原阵容继续参赛，点击保存后替换' : 'Original lineup stays active until saved'}
+              </Text>
+              <Text className='small bold' style={{ color: '#fff', flexShrink: 0, cursor: 'pointer' }} onClick={handleCancelEditLocked}>
+                {zh ? '取消修改' : 'Cancel'}
+              </Text>
+            </View>
+          )}
+
+          {/* ===== VIEW 1: DRAFT (A1 / A3) ===== */}
+          {viewMode === 'draft' && (
+            <View>
+              <View className='d5-hero'>
+                {!room.id && validation.filledCount === 0 ? (
+                  <>
+                    <Text className='d5-big'>{money(cap)}</Text>
+                    <Text className='d5-intro'>
+                      {zh
+                        ? `用 ${money(cap)} 选 1 中锋、2 前锋、2 后卫，按真实表现计分`
+                        : `Pick 1 C, 2 F, 2 G under ${money(cap)} scored by live box stats`}
                     </Text>
-                  </View>
-                  <View className='ai-sum-vals'>
-                    <Text className='blue bold'>{stat('pts', result.summary.pts)} {zh() ? '分' : 'PTS'}</Text>
-                    <Text className='dim'>·</Text>
-                    <Text className='bold'>{stat('reb', result.summary.reb)} {zh() ? '板' : 'REB'}</Text>
-                    <Text className='dim'>·</Text>
-                    <Text className='bold'>{stat('ast', result.summary.ast)} {zh() ? '助' : 'AST'}</Text>
-                  </View>
-                  {result.usedFallbackPool && (
-                    <Text className='orange small ai-warn'>
-                      {zh() ? '今晚比赛球队不足以填满全部位置，已自动从联盟活跃球员中补齐。' : 'Not enough tonight-game players for all slots; filled from active pool.'}
+                  </>
+                ) : (
+                  <>
+                    <View className='d5-big-row' onClick={() => setCapSheetOpen(true)}>
+                      <Text className={'d5-big' + (validation.overCapBy > 0 ? ' over' : '')}>
+                        {validation.overCapBy > 0
+                          ? (zh ? `超 ${moneyExact(validation.overCapBy)}` : `Over ${moneyExact(validation.overCapBy)}`)
+                          : (zh ? `剩 ${money(validation.remaining)}` : `${money(validation.remaining)} left`)}
+                      </Text>
+                      <Text className='dim small'>ⓘ</Text>
+                    </View>
+                    <Text className='d5-subtitle'>
+                      {validation.filledCount < 5
+                        ? (zh ? `还差 ${5 - validation.filledCount} 人` : `${5 - validation.filledCount} slot(s) left`)
+                        : (zh ? '已选满 5 人' : '5 / 5 selected')}
+                      {validation.earliestTipoffIso
+                        ? (zh
+                          ? ` · 最早开球 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)}`
+                          : ` · First tip ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)}`)
+                        : ''}
+                    </Text>
+                  </>
+                )}
+              </View>
+
+              {/* Friend Room Social Strip above Roster */}
+              {room.id && (
+                <View className='d5-strip'>
+                  <Text className='small dim'>
+                    {lockedEntries.length > 0
+                      ? (zh ? `${lockedEntries.length}/${room.member_count || matchupData?.members?.length || 1} 人已锁阵` : `${lockedEntries.length}/${room.member_count || 1} locked`)
+                      : (zh ? '还没有人锁阵' : 'No one locked yet')}
+                  </Text>
+                  {lockedEntries.length > 0 ? (
+                    <Text className='small blue bold' style={{ cursor: 'pointer' }} onClick={() => setFullBoardOpen(true)}>
+                      {zh ? '看房间榜 ›' : 'Room Board ›'}
+                    </Text>
+                  ) : (
+                    <Text
+                      className='small blue bold'
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => go(`/pages/room-invite/index?id=${room.id}`)}
+                    >
+                      {zh ? '邀请好友 ›' : 'Invite ›'}
                     </Text>
                   )}
                 </View>
+              )}
 
-                {result.picks.map((item) => (
-                  <View key={item.slot} className='ai-pick card'>
-                    <View className={'ai-badge' + (item.isExisting ? ' kept' : '')}>{item.base}</View>
-                    <View className='pk-img'>
-                      <Img src={headshotOf(item.player)} size={44} />
-                      <Image className='pk-logo' src={logoOf(item.player.team)} />
-                    </View>
-                    <View className='flex1'>
-                      <View className='row' style={{ gap: '6px' }}>
-                        <Text className='pc-n'>{fullName(item.player)}</Text>
-                        <Text className='dim small'>{teamName(item.player.team)}</Text>
+              {/* Unified 5-Row Position Roster */}
+              <View className='card d5-roster'>
+                {ORDERED_SLOTS.map((s) => {
+                  const p = slots[s.key]
+                  const issue = validation.slotIssues[s.key]
+                  const gInfo = p ? getPlayerGameInfo(p, dayGames, gameDate) : null
+                  const inj = p ? injuryRiskLabel(p, lang) : { level: 'none', text: '', detail: '' }
+                  return (
+                    <View
+                      key={s.key}
+                      className='d5-slot-row'
+                      onClick={() => openPickerFor(s.key, p ? 'replace' : 'fill')}
+                    >
+                      <Text className='d5-slot-code'>{s.key}</Text>
+                      <View className='d5-slot-mid'>
+                        {p ? (
+                          <>
+                            <View className='d5-slot-name-row'>
+                              <Text className='d5-slot-name'>{fullName(p)}</Text>
+                            </View>
+                            {issue ? (
+                              <Text className='d5-slot-sub err'>{zh ? issue.messageZh : issue.messageEn}</Text>
+                            ) : inj.level !== 'none' ? (
+                              <Text
+                                className={'d5-slot-sub ' + (inj.level === 'out' ? 'err' : 'warn')}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  Taro.showModal({
+                                    title: `${fullName(p)} · ${inj.text}`,
+                                    content: `${inj.detail}\n${zh ? '（伤病提示仅供参考，不代表平台禁止参赛）' : '(Advisory only)'}`,
+                                    showCancel: false,
+                                    confirmText: zh ? '知道了' : 'OK',
+                                  })
+                                }}
+                              >
+                                {inj.text} · {gInfo?.tipoffLabel} {gInfo?.matchupLabel}
+                              </Text>
+                            ) : (
+                              <Text className='d5-slot-sub'>
+                                {gInfo?.tipoffLabel ? `${gInfo.tipoffLabel} ${gInfo.matchupLabel}` : teamName(p.team)}
+                              </Text>
+                            )}
+                          </>
+                        ) : (
+                          <Text className='d5-slot-empty'>
+                            {zh ? `＋ 选${s.zh}` : `+ Pick ${s.en}`}
+                          </Text>
+                        )}
                       </View>
-                      <Text className='ai-reason'>{item.reason}</Text>
-                      <Stats p={item.player} />
+                      <View className='d5-slot-right'>
+                        {p ? (
+                          <>
+                            <Text className={'d5-slot-val' + (issue ? ' err' : '')}>
+                              {p.salary ? money(p.salary) : (zh ? '待核实' : 'TBD')}
+                            </Text>
+                            <Text
+                              className='d5-info-dot'
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                go(`/pages/player/index?id=${p.id}`)
+                              }}
+                            >
+                              ⓘ
+                            </Text>
+                          </>
+                        ) : (
+                          <Text className='dim'>›</Text>
+                        )}
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  )
+                })}
               </View>
-            )}
-          </Loader>
-        </ScrollView>
 
-        <View className='ai-foot'>
-          <View className='btn ghost ai-foot-btn' onClick={() => setVariation((v) => v + 1)}>
-            🔄 {zh() ? '换一批' : 'Regenerate'}
-          </View>
-          <View className='btn ai-foot-btn ai-apply' onClick={() => result && result.picks.length && onApply(result.picks)}>
-            ✓ {zh() ? '应用到球场' : 'Apply Lineup'}
+              {/* Secondary Utility Row: Single Smart Fill Entry + More */}
+              <View className='d5-util-row'>
+                <View className='d5-util-link accent' onClick={() => setSmartFillOpen(true)}>
+                  <Text>{zh ? '智能补齐' : 'Smart Fill'}</Text>
+                </View>
+                <View className='d5-util-link' onClick={() => setMoreSheetOpen(true)}>
+                  <Text>{zh ? '更多 ···' : 'More ···'}</Text>
+                </View>
+              </View>
+
+              {/* Pre-lock summary & Single Focused Primary CTA */}
+              {validation.canLock ? (
+                <View>
+                  <Text className='d5-prelock-note'>
+                    {!auth?.access_token
+                      ? (zh ? '本机草稿，尚未参赛' : 'Local draft · not entered yet')
+                      : (zh
+                        ? `${roomDisplayName} · ${shortMd(gameDate)}${validation.earliestTipoffIso ? ` · 最早 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} 开赛，之后不能整队解锁` : ''}`
+                        : `${roomDisplayName} · ${shortMd(gameDate)} · Locks at first tip-off`)}
+                  </Text>
+                  <View className={'btn lg primary d5-cta' + (locking ? ' disabled' : '')} onClick={handlePrimaryLockTap}>
+                    <Text>
+                      {locking
+                        ? (zh ? '提交中…' : 'Submitting…')
+                        : !auth?.access_token
+                          ? (zh ? '登录后参赛' : 'Sign in to enter')
+                          : editingLocked
+                            ? (zh ? '保存修改' : 'Save changes')
+                            : (zh ? '锁阵参赛' : 'Lock lineup')}
+                    </Text>
+                  </View>
+                  {!auth?.access_token && (
+                    <View className='d5-sub-cta-row'>
+                      <Text className='blue small bold' style={{ cursor: 'pointer' }} onClick={handleGuestPreview}>
+                        {zh ? '预览计分' : 'Preview scoring'}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              ) : validation.primaryFix ? (
+                <View>
+                  {validation.hardIssues.length > 0 || validation.overCapBy > 0 ? (
+                    <Text className='d5-prelock-note' style={{ color: '#F5A623' }}>
+                      {zh ? validation.primaryFix.reasonZh : validation.primaryFix.reasonEn}
+                    </Text>
+                  ) : null}
+                  <View
+                    className='btn lg primary d5-cta'
+                    onClick={() => openPickerFor(validation.primaryFix!.slot, validation.primaryFix!.kind === 'pick_empty' ? 'fill' : 'replace')}
+                  >
+                    <Text>{zh ? validation.primaryFix.labelZh : validation.primaryFix.labelEn}</Text>
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          )}
+
+          {/* ===== VIEW 2: PENDING (B1 Pre-Tipoff Locked Receipt) ===== */}
+          {viewMode === 'pending' && (
+            <View>
+              <View className='d5-hero pending-bg'>
+                <Text className='d5-big'>{zh ? '已锁阵 ✓' : 'Locked ✓'}</Text>
+                <Text className='d5-subtitle'>
+                  {validation.earliestTipoffIso
+                    ? (zh ? `首场 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} · 本地时间` : `First tip ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} · Local`)
+                    : (zh ? '等待比赛开球' : 'Waiting for tip-off')}
+                </Text>
+              </View>
+
+              {room.id && (
+                <View className='d5-strip'>
+                  <Text className='small dim'>
+                    {lockedEntries.length <= 1
+                      ? (zh ? '等其他人参赛' : 'Waiting for others to lock')
+                      : (zh ? `${lockedEntries.length}/${room.member_count || matchupData?.members?.length || lockedEntries.length} 人已锁阵` : `${lockedEntries.length} locked`)}
+                  </Text>
+                  <Text
+                    className='small blue bold'
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => (lockedEntries.length > 1 ? setFullBoardOpen(true) : go(`/pages/room-invite/index?id=${room.id}`))}
+                  >
+                    {lockedEntries.length > 1 ? (zh ? '看房间榜 ›' : 'Board ›') : (zh ? '邀请好友 ›' : 'Invite ›')}
+                  </Text>
+                </View>
+              )}
+
+              {/* Same 5-Row Roster, right column switched to local tip-off time */}
+              <View className='card d5-roster'>
+                {ORDERED_SLOTS.map((s) => {
+                  const it = myEntry?.slot_items?.[s.key]
+                  const p = it?.player || slots[s.key]
+                  const gInfo = p ? getPlayerGameInfo(p, dayGames, gameDate) : null
+                  return (
+                    <View
+                      key={s.key}
+                      className='d5-slot-row'
+                      onClick={() => p && setInspectSlot({ slotLabelText: slotLabel(s.key, lang), player: p, box: it?.box, score: it?.score })}
+                    >
+                      <Text className='d5-slot-code'>{s.key}</Text>
+                      <View className='d5-slot-mid'>
+                        <Text className='d5-slot-name'>{p ? fullName(p) : '—'}</Text>
+                        <Text className='d5-slot-sub'>
+                          {it?.box?.opponent
+                            ? `${zh ? '对 ' : 'vs '}${teamName(it.box.opponent)}`
+                            : (gInfo?.matchupLabel || teamName(p?.team))}
+                        </Text>
+                      </View>
+                      <View className='d5-slot-right'>
+                        <Text className='d5-slot-val dim'>
+                          {smartLocalTipoff(it?.box?.start_time || gInfo?.startTime, gameDate) || (zh ? '未开赛' : 'Pre')}
+                        </Text>
+                      </View>
+                    </View>
+                  )
+                })}
+              </View>
+
+              {/* At most ONE accent action on Pending screen */}
+              <View className='d5-util-row' style={{ marginTop: '6px' }}>
+                {!validation.anyStarted ? (
+                  <View className='btn ghost flex1' onClick={handleEnterEditLocked}>
+                    <Text>{zh ? '修改阵容' : 'Edit lineup'}</Text>
+                  </View>
+                ) : null}
+                {room.id ? (
+                  <View className='btn primary flex1' onClick={() => go(`/pages/room-invite/index?id=${room.id}`)}>
+                    <Text>{zh ? '邀请好友' : 'Invite friends'}</Text>
+                  </View>
+                ) : (
+                  <View className='btn secondary flex1' onClick={() => Taro.redirectTo({ url: '/pages/index/index' })}>
+                    <Text>{zh ? '看相关赛程' : 'View schedule'}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* ===== VIEW 3: LIVE / INTER-GAME / MISSING STATS (B1) ===== */}
+          {viewMode === 'live' && (
+            <View>
+              <View className='d5-hero'>
+                <View className='d5-big-row'>
+                  <Text className={'d5-big' + (scoreFlash ? ' flash' : '')}>
+                    {Number(myEntry?.score || 0).toFixed(1)}
+                  </Text>
+                  <Text className='d5-big-sub'>
+                    {zh ? '分' : 'pts'}{rankSummary ? ` · ${rankSummary.rankText}` : ''}
+                  </Text>
+                </View>
+                <Text className='d5-subtitle'>
+                  {[
+                    rankSummary?.gapText,
+                    myEntry
+                      ? (zh
+                        ? `${myEntry.final_count || 0} 人已完赛${myEntry.live_count ? ` · ${myEntry.live_count} 人进行中` : ''}`
+                        : `${myEntry.final_count || 0} final${myEntry.live_count ? ` · ${myEntry.live_count} live` : ''}`)
+                      : '',
+                    nextTipoffText && !(myEntry?.live_count) ? (zh ? `等待下一场 ${nextTipoffText}` : `Next tip ${nextTipoffText}`) : '',
+                  ].filter(Boolean).join(' · ')}
+                </Text>
+              </View>
+
+              {/* Missing Stats Banner */}
+              {settlementStatus === 'missing_stats' && (
+                <View className='d5-strip warn'>
+                  <View className='flex1'>
+                    <Text className='small bold' style={{ color: '#F5A623', display: 'block' }}>
+                      {zh ? '等待补齐统计 · 保留暂计分' : 'Waiting for missing box stats · Provisional'}
+                    </Text>
+                    <Text className='dim small'>
+                      {zh ? `最后检查 ${lastCheckedAt || '—'}，后台持续核对` : `Last checked ${lastCheckedAt || '—'}`}
+                    </Text>
+                  </View>
+                  <View className='row' style={{ gap: '8px', flexShrink: 0 }}>
+                    {missingGames[0] && (
+                      <Text className='small blue bold' onClick={() => go(`/pages/game/index?id=${missingGames[0].gameId}&fromDaily5=1`)}>
+                        {zh ? '缺数比赛' : 'Game'}
+                      </Text>
+                    )}
+                    {nextPlayableDay && (
+                      <Text className='small blue bold' onClick={() => setGameDate(nextPlayableDay)}>
+                        {zh ? '下一日' : 'Next day'}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              )}
+
+              {/* Room Leaderboard (Room only — Solo never shows 1/1!) */}
+              {room.id && lockedEntries.length > 0 && (
+                <View>
+                  <View className='card d5-board'>
+                    {visibleBoardEntries.map((e) => {
+                      const rk = e.provisional_rank ?? 1
+                      return (
+                        <View
+                          key={e.user_id}
+                          className={'d5-rank-row' + (e.is_me ? ' me' : '')}
+                          onClick={() => {
+                            if (e.is_me) return
+                            go(`/pages/h2h/index?roomId=${room.id}&gameDate=${encodeURIComponent(gameDate)}&opponentId=${encodeURIComponent(e.user_id)}`)
+                          }}
+                        >
+                          <Text className='d5-rank-num'>{rk}</Text>
+                          <Text className='d5-rank-name'>{e.is_me ? (zh ? '我' : 'Me') : e.nickname}</Text>
+                          <Text className='d5-rank-score'>
+                            {Number(e.score || 0).toFixed(1)}{!e.is_me ? ' ›' : ''}
+                          </Text>
+                        </View>
+                      )
+                    })}
+                  </View>
+                  {(lockedEntries.length > 4 || unlockedMembers.length > 0) && (
+                    <View className='d5-util-row' style={{ paddingTop: 0 }}>
+                      <Text className='small blue bold' style={{ cursor: 'pointer' }} onClick={() => setFullBoardOpen(true)}>
+                        {zh ? `完整榜单 (${lockedEntries.length}) ›` : `Full board (${lockedEntries.length}) ›`}
+                      </Text>
+                      {unlockedMembers.length > 0 && (
+                        <Text className='small dim'>
+                          {zh ? `${unlockedMembers.length} 人未锁阵` : `${unlockedMembers.length} not locked`}
+                        </Text>
+                      )}
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {/* My 5 Roster Section Header + Update Timestamp */}
+              <View className='d5-sec-bar'>
+                <Text className='d5-sec-title'>{zh ? '我的五人' : 'My 5'}</Text>
+                <View
+                  className='row'
+                  style={{ gap: '6px', cursor: 'pointer' }}
+                  onClick={() => fetchRoomDateContext(room, gameDate, { silent: true })}
+                >
+                  <Text className='small' style={{ color: pollErr ? '#F87171' : '#94A3B8' }}>
+                    {pollErr || (zh ? `上次检查 ${lastCheckedAt || '—'}` : `Checked ${lastCheckedAt || '—'}`)}
+                  </Text>
+                  <Text className='blue small bold'>↻</Text>
+                </View>
+              </View>
+
+              <View className='card d5-roster'>
+                {ORDERED_SLOTS.map((s) => {
+                  const it = myEntry?.slot_items?.[s.key]
+                  const p = it?.player || slots[s.key]
+                  const b = it?.box
+                  return (
+                    <View
+                      key={s.key}
+                      className='d5-slot-row'
+                      onClick={() => p && setInspectSlot({ slotLabelText: slotLabel(s.key, lang), player: p, box: b, score: it?.score })}
+                    >
+                      <Text className='d5-slot-code'>{s.key}</Text>
+                      <View className='d5-slot-mid'>
+                        <Text className='d5-slot-name'>{p ? fullName(p) : '—'}</Text>
+                        <Text className='d5-slot-sub'>
+                          {b?.statusText || (zh ? '待更新' : 'Pending')}
+                          {b?.opponent ? ` · ${zh ? '对 ' : 'vs '}${teamName(b.opponent)}` : ''}
+                        </Text>
+                      </View>
+                      <View className='d5-slot-right'>
+                        {renderLiveSlotRight(s.key)}
+                      </View>
+                    </View>
+                  )
+                })}
+              </View>
+            </View>
+          )}
+
+          {/* ===== VIEW 4: FINAL / SETTLED (B3) ===== */}
+          {viewMode === 'final' && (
+            <View>
+              <View className='d5-hero'>
+                <View className='d5-big-row'>
+                  <Text className='d5-big'>{Number(myEntry?.score || 0).toFixed(1)}</Text>
+                  <Text className='d5-big-sub'>
+                    {zh ? '分' : 'pts'}{rankSummary ? ` · ${rankSummary.rankText}` : (zh ? ' · 已结算' : ' · Final')}
+                  </Text>
+                </View>
+                {rankSummary?.gapText ? <Text className='d5-subtitle'>{rankSummary.gapText}</Text> : null}
+              </View>
+
+              {/* Quick Insight Links (Key H2H + Room Board) */}
+              {room.id && (
+                <View className='d5-util-row' style={{ paddingTop: 0 }}>
+                  {rankSummary?.keyOpponent && (
+                    <Text
+                      className='small blue bold'
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => go(`/pages/h2h/index?roomId=${room.id}&gameDate=${encodeURIComponent(gameDate)}&opponentId=${encodeURIComponent(rankSummary.keyOpponent.user_id)}`)}
+                    >
+                      {zh ? `查看与 ${rankSummary.keyOpponent.nickname} 对位 ›` : `H2H vs ${rankSummary.keyOpponent.nickname} ›`}
+                    </Text>
+                  )}
+                  <Text className='small blue bold' style={{ cursor: 'pointer' }} onClick={() => setFullBoardOpen(true)}>
+                    {zh ? '房间榜 ›' : 'Room Board ›'}
+                  </Text>
+                </View>
+              )}
+
+              {/* My 5 Final Scores */}
+              <View className='card d5-roster'>
+                {ORDERED_SLOTS.map((s) => {
+                  const it = myEntry?.slot_items?.[s.key]
+                  const p = it?.player
+                  const isTop = topContributor && topContributor.slot === s.key && Number(it?.score?.total || 0) > 0
+                  return (
+                    <View
+                      key={s.key}
+                      className='d5-slot-row'
+                      onClick={() => p && setInspectSlot({ slotLabelText: slotLabel(s.key, lang), player: p, box: it?.box, score: it?.score })}
+                    >
+                      <Text className='d5-slot-code'>{s.key}</Text>
+                      <View className='d5-slot-mid'>
+                        <View className='d5-slot-name-row'>
+                          <Text className='d5-slot-name'>{p ? fullName(p) : '—'}</Text>
+                          {isTop && <Text className='d5-mvp-chip'>{zh ? '最高贡献' : 'MVP'}</Text>}
+                        </View>
+                        <Text className='d5-slot-sub'>
+                          {it?.box?.dnp
+                            ? (zh ? '未出场' : 'DNP')
+                            : `${it?.box?.pts ?? 0}分 ${it?.box?.reb ?? 0}板 ${it?.box?.ast ?? 0}助`}
+                        </Text>
+                      </View>
+                      <View className='d5-slot-right'>
+                        {renderLiveSlotRight(s.key)}
+                        <Text className='dim small'>›</Text>
+                      </View>
+                    </View>
+                  )
+                })}
+              </View>
+
+              {/* Single Primary CTA: Next Game Day (same room!) */}
+              {nextPlayableDay ? (
+                <View className='btn lg primary d5-cta' onClick={() => setGameDate(nextPlayableDay)}>
+                  <Text>{zh ? `选下一比赛日 (${shortMd(nextPlayableDay)})` : `Next Game Day (${shortMd(nextPlayableDay)})`}</Text>
+                </View>
+              ) : (
+                <View className='btn lg secondary d5-cta' onClick={() => go('/pages/history/index')}>
+                  <Text>{zh ? '查看本局记录' : 'View Game History'}</Text>
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ===== VIEW 5: MISSED DAY (Not locked, cannot form valid 5) ===== */}
+          {viewMode === 'missed' && (
+            <View>
+              <View className='card' style={{ padding: '18px 16px', marginBottom: '12px' }}>
+                <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
+                  {zh ? '本日已无法凑齐可参赛的五人' : 'Unable to complete a valid lineup today'}
+                </Text>
+                <Text className='dim small' style={{ display: 'block', marginTop: '6px' }}>
+                  {zh ? '本日大部分或全部比赛已开赛，未锁定草稿已保留为只读。' : 'Remaining games can no longer form a 5-player lineup. Your draft is preserved read-only.'}
+                </Text>
+              </View>
+
+              {validation.filledCount > 0 && (
+                <View className='card d5-roster'>
+                  {ORDERED_SLOTS.map((s) => {
+                    const p = slots[s.key]
+                    return (
+                      <View key={s.key} className='d5-slot-row'>
+                        <Text className='d5-slot-code'>{s.key}</Text>
+                        <Text className='d5-slot-name flex1'>{p ? fullName(p) : '—'}</Text>
+                        <Text className='d5-slot-val dim'>{p?.salary ? money(p.salary) : ''}</Text>
+                      </View>
+                    )
+                  })}
+                </View>
+              )}
+
+              <View className='row' style={{ gap: '10px' }}>
+                {nextPlayableDay && (
+                  <View className='btn lg primary flex1' onClick={() => setGameDate(nextPlayableDay)}>
+                    <Text>{zh ? `选下一比赛日 (${shortMd(nextPlayableDay)})` : `Next Day (${shortMd(nextPlayableDay)})`}</Text>
+                  </View>
+                )}
+                {room.id && lockedEntries.length > 0 && (
+                  <View className='btn lg secondary flex1' onClick={() => setFullBoardOpen(true)}>
+                    <Text>{zh ? '看本日榜' : 'Room Board'}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* ===== VIEW 6: OFF-SEASON / NO GAMES ON DAY ===== */}
+          {viewMode === 'offseason' && (
+            <View className='card' style={{ padding: '24px 16px', textAlign: 'center' }}>
+              <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
+                {zh ? `${shortMd(gameDate)} 暂无 NBA 比赛` : `No NBA Games on ${shortMd(gameDate)}`}
+              </Text>
+              <Text className='dim small' style={{ display: 'block', margin: '8px 0 16px' }}>
+                {nextPlayableDay
+                  ? (zh ? `最近可选比赛日：${nextPlayableDay}` : `Next playable slate: ${nextPlayableDay}`)
+                  : (zh ? '近 14 天赛程待公布' : 'Upcoming schedule TBD')}
+              </Text>
+              <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
+                {nextPlayableDay ? (
+                  <View className='btn primary' onClick={() => setGameDate(nextPlayableDay)}>
+                    <Text>{zh ? `切到 ${shortMd(nextPlayableDay)}` : `Go to ${shortMd(nextPlayableDay)}`}</Text>
+                  </View>
+                ) : (
+                  <View className='btn primary' onClick={() => Taro.redirectTo({ url: '/pages/index/index' })}>
+                    <Text>{zh ? '看赛程' : 'View Games'}</Text>
+                  </View>
+                )}
+                {auth?.access_token && (
+                  <View className='btn ghost' onClick={() => go('/pages/history/index')}>
+                    <Text>{zh ? '看历史战绩' : 'History'}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* ===== SHORT DRAWERS (Single Layer, Never Stacked) ===== */}
+
+      {/* C1 Room Switcher Sheet */}
+      <RoomSwitcherSheet
+        open={roomSheetOpen}
+        groups={groups}
+        activeRoomId={room.id ?? null}
+        isSignedIn={!!auth?.access_token}
+        onClose={() => setRoomSheetOpen(false)}
+        onSelect={handleSelectRoom}
+        onGoJoin={() => go('/pages/room-join/index')}
+        onGoCreate={() => go('/pages/room-create/index')}
+      />
+
+      {/* Game Day Picker Sheet */}
+      {dateSheetOpen && (
+        <View className='sheet-mask' onClick={() => setDateSheetOpen(false)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{zh ? '选择比赛日 (美东赛程日)' : 'Select Game Day (ET)'}</Text>
+              <Text className='sheet-close' onClick={() => setDateSheetOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
+            </View>
+            <ScrollView scrollY style={{ maxHeight: '52vh' }}>
+              {dayOptions.map((d) => {
+                const isSel = d.date === gameDate
+                return (
+                  <View
+                    key={d.date}
+                    className={'rsw-item' + (isSel ? ' on' : '')}
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', marginBottom: '8px', borderRadius: '10px', background: '#131A26', border: isSel ? '1px solid #56D4F0' : '1px solid rgba(255,255,255,0.08)' }}
+                    onClick={() => {
+                      setGameDate(d.date)
+                      setDateSheetOpen(false)
+                    }}
+                  >
+                    <View>
+                      <Text style={{ color: '#fff', fontWeight: 600, fontSize: '14px' }}>
+                        {d.date} {d.date === todayEt ? (zh ? '· 今日' : '· Today') : ''}
+                      </Text>
+                      <Text className='dim small' style={{ display: 'block' }}>
+                        {d.total > 0 ? (zh ? `${d.total} 场比赛` : `${d.total} games`) : (zh ? '无赛程' : 'No games')}
+                        {d.hasDraft ? (zh ? ' · 有草稿' : ' · Draft') : ''}
+                      </Text>
+                    </View>
+                    <Text className='small bold' style={{ color: d.live > 0 ? '#56D4F0' : d.pre > 0 ? '#34D399' : '#94A3B8' }}>
+                      {zh ? d.statusTagZh : d.statusTagEn}
+                    </Text>
+                  </View>
+                )
+              })}
+            </ScrollView>
           </View>
         </View>
-      </View>
+      )}
+
+      {/* Budget & Rules Info Sheet */}
+      {capSheetOpen && (
+        <View className='sheet-mask' onClick={() => setCapSheetOpen(false)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{zh ? '预算与计分规则' : 'Salary Cap & Rules'}</Text>
+              <Text className='sheet-close' onClick={() => setCapSheetOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
+            </View>
+            <View className='card kv' style={{ marginBottom: '12px' }}>
+              <View className='kv-r'><Text className='dim'>{zh ? '已用薪资' : 'Used'}</Text><Text className='kv-v bold'>{money(validation.totalSalary)}</Text></View>
+              <View className='kv-r'><Text className='dim'>{zh ? '薪资上限' : 'Salary Cap'}</Text><Text className='kv-v'>{money(cap)}</Text></View>
+              <View className='kv-r'>
+                <Text className='dim'>{zh ? '剩余每位均额' : 'Avg per open slot'}</Text>
+                <Text className='kv-v'>
+                  {validation.emptySlots.length > 0 && validation.remaining > 0
+                    ? money(validation.remaining / validation.emptySlots.length)
+                    : '—'}
+                </Text>
+              </View>
+              <View className='kv-r'><Text className='dim'>{zh ? '计分公式' : 'Scoring'}</Text><Text className='kv-v small'>{formatRuleFormula(activeRules)}</Text></View>
+              <View className='kv-r'>
+                <Text className='dim'>{zh ? '里程碑奖励' : 'Bonuses'}</Text>
+                <Text className='kv-v small'>DD +{activeRules.doubleDouble} · TD +{activeRules.tripleDouble}</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Single Unified Smart Fill Drawer */}
+      {smartFillOpen && (
+        <View className='sheet-mask' onClick={() => setSmartFillOpen(false)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{zh ? '智能补齐' : 'Smart Fill'}</Text>
+              <Text className='sheet-close' onClick={() => setSmartFillOpen(false)}>{zh ? '取消' : 'Cancel'}</Text>
+            </View>
+
+            <View className='sf-strat-row'>
+              {STRATEGIES.map((st) => (
+                <View key={st.key} className={'sf-chip' + (sfStrategy === st.key ? ' on' : '')} onClick={() => setSfStrategy(st.key)}>
+                  <Text>{zh ? st.zh : st.en}</Text>
+                </View>
+              ))}
+            </View>
+
+            <View className='row' style={{ justifyContent: 'space-between', marginBottom: '10px', gap: '8px' }}>
+              <View className='row' style={{ gap: '8px' }}>
+                <View className={'sf-chip' + (!sfReplaceAll ? ' on' : '')} onClick={() => setSfReplaceAll(false)}>
+                  <Text>{zh ? '保留已选' : 'Keep picked'}</Text>
+                </View>
+                <View className={'sf-chip' + (sfReplaceAll ? ' on' : '')} onClick={() => setSfReplaceAll(true)}>
+                  <Text>{zh ? '重新选五人' : 'Replace all 5'}</Text>
+                </View>
+              </View>
+              <Text className='blue small bold' style={{ cursor: 'pointer' }} onClick={() => setSfVariation((v) => v + 1)}>
+                {zh ? '换一组' : 'Shuffle'}
+              </Text>
+            </View>
+
+            {smartFillPreview?.ok ? (
+              <View className='card' style={{ padding: '6px 12px', marginBottom: '12px' }}>
+                {ORDERED_SLOTS.map((s) => {
+                  const p = smartFillPreview.slots[s.key]
+                  const isAdded = smartFillPreview.addedSlots.includes(s.key)
+                  const isReplaced = smartFillPreview.replacedSlots.includes(s.key)
+                  return (
+                    <View key={s.key} className='sf-diff-row'>
+                      <Text className='d5-slot-code'>{s.key}</Text>
+                      <Text className='flex1 ell' style={{ color: '#fff', fontWeight: 600 }}>{p ? fullName(p) : '—'}</Text>
+                      <Text className='dim small num' style={{ marginRight: '8px' }}>{p?.salary ? money(p.salary) : ''}</Text>
+                      {isAdded ? <Text className='sf-tag-new'>{zh ? '补入' : 'Add'}</Text>
+                        : isReplaced ? <Text className='sf-tag-new'>{zh ? '替换' : 'Swap'}</Text>
+                          : <Text className='sf-tag-keep'>{zh ? '保留' : 'Keep'}</Text>}
+                    </View>
+                  )
+                })}
+                <View className='row' style={{ justifyContent: 'space-between', paddingTop: '8px' }}>
+                  <Text className='dim small'>{zh ? '总薪资' : 'Total Salary'}</Text>
+                  <Text className='blue bold num small'>{money(smartFillPreview.totalSalary)} / {money(cap)}</Text>
+                </View>
+              </View>
+            ) : (
+              <View className='card' style={{ padding: '14px', marginBottom: '12px' }}>
+                <Text className='small' style={{ color: '#F5A623' }}>
+                  {zh ? (smartFillPreview?.reasonZh || '无法生成合法阵容') : (smartFillPreview?.reasonEn || 'Cannot fill under cap')}
+                </Text>
+              </View>
+            )}
+
+            <View className='row' style={{ gap: '10px' }}>
+              <View className='btn ghost flex1' onClick={() => setSmartFillOpen(false)}>
+                <Text>{zh ? '取消' : 'Cancel'}</Text>
+              </View>
+              <View
+                className={'btn primary flex1' + (!smartFillPreview?.ok ? ' disabled' : '')}
+                onClick={() => {
+                  if (!smartFillPreview?.ok) return
+                  const next = smartFillPreview.slots
+                  setSlots(next)
+                  if (editingLocked) saveEditCopy(room.id ?? null, gameDate, next)
+                  else saveScopedDraft(room.id ?? null, gameDate, next)
+                  setSmartFillOpen(false)
+                }}
+              >
+                <Text>
+                  {!smartFillPreview?.ok
+                    ? (zh ? '无法补齐' : 'Unavailable')
+                    : smartFillPreview.replacedSlots.length > 0
+                      ? (zh ? `替换 ${smartFillPreview.replacedSlots.length + smartFillPreview.addedSlots.length} 人` : `Apply (${smartFillPreview.replacedSlots.length + smartFillPreview.addedSlots.length})`)
+                      : (zh ? `补入 ${smartFillPreview.addedSlots.length} 人` : `Fill ${smartFillPreview.addedSlots.length}`)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* More Actions Short Sheet */}
+      {moreSheetOpen && (
+        <View className='sheet-mask' onClick={() => setMoreSheetOpen(false)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{zh ? '更多操作' : 'More'}</Text>
+              <Text className='sheet-close' onClick={() => setMoreSheetOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
+            </View>
+            <View className='card kv'>
+              <View className='kv-r' onClick={() => { setMoreSheetOpen(false); go('/pages/fantasy/index') }}>
+                <Text>{zh ? '本机计分试算' : 'Local Score Simulator'}</Text>
+                <Text className='blue'>›</Text>
+              </View>
+              <View className='kv-r' onClick={() => { setMoreSheetOpen(false); Taro.redirectTo({ url: '/pages/index/index' }) }}>
+                <Text>{zh ? '查看当日赛程' : 'View Games'}</Text>
+                <Text className='blue'>›</Text>
+              </View>
+              {validation.filledCount > 0 && !editingLocked && (
+                <View className='kv-r' onClick={handleClearDraft}>
+                  <Text style={{ color: '#F87171' }}>{zh ? '清空草稿' : 'Clear Draft'}</Text>
+                  <Text style={{ color: '#F87171' }}>›</Text>
+                </View>
+              )}
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Full Room Leaderboard Drawer */}
+      {fullBoardOpen && (
+        <View className='sheet-mask' onClick={() => setFullBoardOpen(false)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{roomDisplayName} · {shortMd(gameDate)} {zh ? '榜单' : 'Board'}</Text>
+              <Text className='sheet-close' onClick={() => setFullBoardOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
+            </View>
+            <ScrollView scrollY style={{ maxHeight: '56vh' }}>
+              <View className='card d5-board'>
+                {lockedEntries.map((e) => {
+                  const rk = (isFinal ? e.rank : e.provisional_rank) ?? 1
+                  return (
+                    <View
+                      key={e.user_id}
+                      className={'d5-rank-row' + (e.is_me ? ' me' : '')}
+                      onClick={() => {
+                        setFullBoardOpen(false)
+                        if (!e.is_me && room.id) {
+                          go(`/pages/h2h/index?roomId=${room.id}&gameDate=${encodeURIComponent(gameDate)}&opponentId=${encodeURIComponent(e.user_id)}`)
+                        }
+                      }}
+                    >
+                      <Text className='d5-rank-num'>{rk}</Text>
+                      <Text className='d5-rank-name'>{e.is_me ? (zh ? '我' : 'Me') : e.nickname}</Text>
+                      <Text className='d5-rank-score'>{Number(e.score || 0).toFixed(1)}{!e.is_me ? ' ›' : ''}</Text>
+                    </View>
+                  )
+                })}
+              </View>
+              {unlockedMembers.length > 0 && (
+                <View style={{ marginTop: '10px' }}>
+                  <Text className='dim small' style={{ display: 'block', marginBottom: '6px' }}>
+                    {zh ? '尚未锁阵（不参与排名）' : 'Not locked (unranked)'}
+                  </Text>
+                  <View className='card'>
+                    {unlockedMembers.map((m: any) => (
+                      <View key={m.user_id} className='d5-rank-row' style={{ cursor: 'default' }}>
+                        <Text className='dim small'>—</Text>
+                        <Text className='d5-rank-name dim'>{m.nickname}</Text>
+                        <Text className='dim small'>{zh ? '未锁阵' : 'Draft'}</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      )}
+
+      {/* Solo -> Room Copy Preview Drawer */}
+      {soloCopyPreview && (
+        <View className='sheet-mask' onClick={() => setSoloCopyPreview(null)}>
+          <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
+            <View className='sheet-head'>
+              <Text className='sheet-title'>{zh ? `沿用单排阵容到「${roomDisplayName}」` : `Reuse Solo Picks in ${roomDisplayName}`}</Text>
+              <Text className='sheet-close' onClick={() => setSoloCopyPreview(null)}>{zh ? '取消' : 'Cancel'}</Text>
+            </View>
+            <View className='card' style={{ padding: '6px 12px', marginBottom: '12px' }}>
+              {ORDERED_SLOTS.map((s) => {
+                const p = soloCopyPreview[s.key]
+                if (!p) return null
+                const gInfo = getPlayerGameInfo(p, dayGames, gameDate)
+                const ok = gInfo.status === 'eligible'
+                return (
+                  <View key={s.key} className='sf-diff-row'>
+                    <Text className='d5-slot-code'>{s.key}</Text>
+                    <Text className='flex1 ell' style={{ color: '#fff' }}>{fullName(p)}</Text>
+                    <Text className='small' style={{ color: ok ? '#34D399' : '#F87171' }}>
+                      {ok ? money(p.salary) : (zh ? '已不可选' : 'Unavailable')}
+                    </Text>
+                  </View>
+                )
+              })}
+            </View>
+            <Text className='dim small' style={{ display: 'block', marginBottom: '12px' }}>
+              {zh ? '仅复制到本房草稿（不复制锁阵状态），个人单排原阵容仍保留。' : 'Copies into room draft only (unlocked). Your Solo lineup stays untouched.'}
+            </Text>
+            <View className='row' style={{ gap: '10px' }}>
+              <View className='btn ghost flex1' onClick={() => setSoloCopyPreview(null)}>
+                <Text>{zh ? '取消' : 'Cancel'}</Text>
+              </View>
+              <View
+                className='btn primary flex1'
+                onClick={() => {
+                  setSlots(soloCopyPreview)
+                  saveScopedDraft(room.id ?? null, gameDate, soloCopyPreview)
+                  setSoloCopyPreview(null)
+                }}
+              >
+                <Text>{zh ? '确认沿用' : 'Confirm Copy'}</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Player Score Breakdown Sheet */}
+      <ScoreBreakdownSheet
+        open={!!inspectSlot}
+        slotLabelText={inspectSlot?.slotLabelText || ''}
+        player={inspectSlot?.player}
+        box={inspectSlot?.box}
+        serverScore={inspectSlot?.score}
+        rules={room.id ? (matchupData?.rules || room.rules) : undefined}
+        gameDate={gameDate}
+        onClose={() => setInspectSlot(null)}
+      />
+
+      <BottomNav active='daily5' />
     </View>
   )
 }
-

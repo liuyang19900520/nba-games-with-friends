@@ -1,1 +1,1 @@
-export default definePageConfig({ navigationBarTitleText: '选阵', enableShareAppMessage: true })
+export default definePageConfig({ navigationBarTitleText: '每日 5 人' })
