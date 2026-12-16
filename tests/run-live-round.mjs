@@ -293,8 +293,59 @@ export async function runRound() {
     } catch {}
   }
 
-  // Pre-game setup if not already completed in DB
-  if (isFresh || !manifest) {
+  // Pre-game setup: restore from manifest if available, or create via API if first run
+  if (manifest) {
+    console.log(`[4/6] Ensuring pre-game room and locked lineups are restored into staging DB ...`);
+    for (const u of Object.values(SYNTH_USERS)) {
+      await pglite.query(
+        `INSERT INTO public.users (id, nickname, friend_code) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET nickname = EXCLUDED.nickname`,
+        [u.id, u.name, u.id.replace(/-/g, '').slice(0, 8).toUpperCase()],
+      );
+      await pglite.query(
+        `INSERT INTO public.user_identities (user_id, provider, provider_uid) VALUES ($1, 'email', $2) ON CONFLICT DO NOTHING`,
+        [u.id, u.email],
+      );
+    }
+    await pglite.query(
+      `INSERT INTO public.friendships (requester_id, addressee_id, status) VALUES ($1, $2, 'accepted') ON CONFLICT DO NOTHING`,
+      [SYNTH_USERS.userA.id, SYNTH_USERS.userB.id],
+    );
+    await pglite.query(
+      `INSERT INTO public.groups (id, name, invite_code, owner_id, salary_cap) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+      [manifest.room.id, manifest.room.name, manifest.room.invite_code, SYNTH_USERS.userA.id, manifest.room.salary_cap],
+    );
+    await pglite.query(
+      `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING`,
+      [manifest.room.id, SYNTH_USERS.userA.id],
+    );
+    await pglite.query(
+      `INSERT INTO public.group_members (group_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
+      [manifest.room.id, SYNTH_USERS.userB.id],
+    );
+    const makeStoredSlots = async (slots) => {
+      const stored = {};
+      for (const [k, pid] of Object.entries(slots)) {
+        const res = await pglite.query(`SELECT salary FROM public.players WHERE id = $1`, [pid]);
+        stored[k] = { player_id: Number(pid), salary: Number(res.rows[0]?.salary) || 0 };
+      }
+      return stored;
+    };
+    const storedA = await makeStoredSlots(manifest.lineups.userA.slots);
+    const storedB = await makeStoredSlots(manifest.lineups.userB.slots);
+    await pglite.query(
+      `INSERT INTO public.lineups (id, user_id, game_date, group_id, slots, total_salary, locked, created_at, updated_at)
+       VALUES (1, $1, $2::date, $3, $4::jsonb, $5, true, $6::timestamptz, $6::timestamptz)
+       ON CONFLICT (id) DO UPDATE SET slots = EXCLUDED.slots, total_salary = EXCLUDED.total_salary, locked = EXCLUDED.locked`,
+      [SYNTH_USERS.userA.id, TARGET_DATE, manifest.room.id, JSON.stringify(storedA), manifest.lineups.userA.total_salary, manifest.manifest_created_at.utc],
+    );
+    await pglite.query(
+      `INSERT INTO public.lineups (id, user_id, game_date, group_id, slots, total_salary, locked, created_at, updated_at)
+       VALUES (2, $1, $2::date, $3, $4::jsonb, $5, true, $6::timestamptz, $6::timestamptz)
+       ON CONFLICT (id) DO UPDATE SET slots = EXCLUDED.slots, total_salary = EXCLUDED.total_salary, locked = EXCLUDED.locked`,
+      [SYNTH_USERS.userB.id, TARGET_DATE, manifest.room.id, JSON.stringify(storedB), manifest.lineups.userB.total_salary, manifest.manifest_created_at.utc],
+    );
+    console.log(`Pre-game state restored from manifest for room #${manifest.room.id}`);
+  } else {
     console.log(`[4/6] Creating dedicated room & locking pre-game lineups before tip-off ...`);
     const meA = await apiReq(baseUrl, '/api/v1/me', { token: SYNTH_USERS.userA.token });
     const meB = await apiReq(baseUrl, '/api/v1/me', { token: SYNTH_USERS.userB.token });

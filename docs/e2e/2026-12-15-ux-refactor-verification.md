@@ -48,8 +48,19 @@ Read-only fetch of real completed `2026-12-14` NBA games and box scores from `ht
 
 ## 4. Real Live NBA Game Verification (`verification_type: real_live_game`)
 
-- **Current Status**: **PENDING REAL LIVE-GAME COMPLETION (Scheduled Continuous Verification Active)**
-- **Upcoming Live Slates Observed on Production API**:
-  - `2026-12-15`: `DEN @ POR` (`2026-12-15T16:00:00Z`), `SAS @ CLE` (`2026-12-16T01:00:00Z`)
-  - `2026-12-16`: 13 scheduled NBA games starting `2026-12-17T00:00:00Z`
-- **Action**: Automated recurring verification trigger scheduled to observe real game tip-off, live box-score ingestion, frontend no-refresh updates, multi-game settlement, and post-game history persistence on real live games. Will only be marked PASS after real live game completion evidence is captured.
+- **Current Status**: **IN PROGRESS / ACTIVELY MONITORING (Scheduled Continuous Verification Active)**
+- **Target Games (2026-12-15 ET / 2026-12-16 UTC)**:
+  - Game 1: `SAS @ CLE` (ESPN `401910115`, scheduled `2026-12-16T01:00:00Z` / 10:00 JST)
+  - Game 2: `DEN @ POR` (ESPN `401910116`, scheduled `2026-12-16T04:00:00Z` / 13:00 JST)
+- **Control Slate (2026-12-16 ET / 2026-12-17 UTC)**:
+  - 13 scheduled NBA games starting `2026-12-17T00:00:00Z` (all `state=pre`, `stats_count=0`)
+- **Verification Rounds Log (`docs/e2e/live-2026-12-16/`)**:
+
+| Round | Timestamp (UTC) | Game States | Isolated Room Status | Artifacts Captured | Note |
+|---|---|---|---|---|---|
+| 01 | `2026-12-16T00:47:15Z` | `SAS@CLE: pre`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-01-pregame-daily5-390px.png`<br>`round-01-pregame-room-390px.png` | Pre-game room setup & 5-player lineup lock before tip-off |
+| 02 | `2026-12-16T00:48:48Z` | `SAS@CLE: pre`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-02-pregame-daily5-390px.png`<br>`round-02-pregame-room-390px.png` | Pre-game baseline & idempotency verification |
+| 03 | `2026-12-16T01:07:57Z` | `SAS@CLE: pre (0-0)`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-03-pregame-daily5-390px.png`<br>`round-03-pregame-room-390px.png` | Scheduled tip-off window; live ESPN sync executed (`items=2`); mobile H5 login & Daily 5 / Room views verified |
+
+- **Next Action**: Automated recurring verification trigger (`ee7c34d7-6fda-5971-a381-dfd640981daa`, firing every 30m) continues to observe in-game live score ingestion, auto-polling rank transitions, Game 2 start, and final settlement write-back. Once all picked games reach `final` and history is verified, Section 4 will be finalized to PASS and the trigger will be retired.
+
