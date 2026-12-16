@@ -21,7 +21,70 @@ export interface AuthUser {
 
 export interface AuthSession {
   access_token: string
+  refresh_token?: string
+  expires_at?: number
   user: AuthUser
+}
+
+type AuthListener = (session: AuthSession | null) => void
+const authListeners = new Set<AuthListener>()
+
+export function subscribeAuthSession(listener: AuthListener): () => void {
+  authListeners.add(listener)
+  return () => { authListeners.delete(listener) }
+}
+
+function notifyAuthListeners(session: AuthSession | null) {
+  authListeners.forEach((fn) => {
+    try { fn(session) } catch (_) {}
+  })
+}
+
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function decodeBase64UrlToString(input: string): string {
+  const b64 = input.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
+  if (typeof atob === 'function') {
+    return atob(padded)
+  }
+  let out = ''
+  let bits = 0
+  let value = 0
+  for (let i = 0; i < padded.length; i++) {
+    const ch = padded[i]
+    if (ch === '=') break
+    const idx = B64_CHARS.indexOf(ch)
+    if (idx < 0) continue
+    value = (value << 6) | idx
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      out += String.fromCharCode((value >> bits) & 0xff)
+    }
+  }
+  return out
+}
+
+export function decodeJwtExp(token?: string | null): number | null {
+  if (!token || token.startsWith('wx.')) return null
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const jsonStr = decodeBase64UrlToString(parts[1])
+    const payload = JSON.parse(jsonStr)
+    const exp = Number(payload?.exp)
+    return Number.isFinite(exp) && exp > 0 ? exp : null
+  } catch (_) {
+    return null
+  }
+}
+
+export function isSessionExpiringSoon(session: AuthSession | null, skewSec = 120): boolean {
+  if (!session?.access_token || session.access_token.startsWith('wx.')) return false
+  const exp = session.expires_at ?? decodeJwtExp(session.access_token)
+  if (!exp) return false
+  return Math.floor(Date.now() / 1000) >= exp - skewSec
 }
 
 export function loadAuthSession(): AuthSession | null {
@@ -38,6 +101,15 @@ export function saveAuthSession(session: AuthSession | null) {
     if (session) Taro.setStorageSync(SESSION_KEY, session)
     else Taro.removeStorageSync(SESSION_KEY)
   } catch (_) {}
+  notifyAuthListeners(session)
+}
+
+export function clearAuthIfTokenMatches(failedToken?: string | null) {
+  if (!failedToken) return
+  const cur = loadAuthSession()
+  if (cur?.access_token === failedToken) {
+    saveAuthSession(null)
+  }
 }
 
 export function isCapacitorIOS(): boolean {
@@ -110,6 +182,14 @@ export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSess
   if (idx === -1) return {}
   const params = new URLSearchParams(hash.slice(idx))
   const accessToken = params.get('access_token')
+  const refreshToken = params.get('refresh_token') || undefined
+  const expiresAtParam = Number(params.get('expires_at') || 0)
+  const expiresInParam = Number(params.get('expires_in') || 0)
+  const expiresAt =
+    (Number.isFinite(expiresAtParam) && expiresAtParam > 0 ? expiresAtParam : null) ??
+    (Number.isFinite(expiresInParam) && expiresInParam > 0 ? Math.floor(Date.now() / 1000) + expiresInParam : null) ??
+    decodeJwtExp(accessToken) ??
+    undefined
   if (!accessToken) return {}
 
   try {
@@ -130,6 +210,8 @@ export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSess
     const meta = u.user_metadata || {}
     const session: AuthSession = {
       access_token: accessToken,
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
       user: {
         id: u.id,
         email: u.email,
@@ -146,10 +228,27 @@ export async function consumeGoogleOAuthCallback(): Promise<{ session?: AuthSess
   }
 }
 
-function toAuthSession(accessToken: string, u: any, fallbackProvider = 'email'): AuthSession {
+function resolveExpiresAt(data: any, accessToken: string): number | undefined {
+  const expAt = Number(data?.expires_at || 0)
+  if (Number.isFinite(expAt) && expAt > 0) return expAt
+  const expIn = Number(data?.expires_in || 0)
+  if (Number.isFinite(expIn) && expIn > 0) return Math.floor(Date.now() / 1000) + expIn
+  return decodeJwtExp(accessToken) ?? undefined
+}
+
+function toAuthSession(
+  accessToken: string,
+  u: any,
+  fallbackProvider = 'email',
+  tokenData?: { refresh_token?: string; expires_at?: number; expires_in?: number },
+): AuthSession {
   const meta = u?.user_metadata || {}
+  const refreshToken = typeof tokenData?.refresh_token === 'string' && tokenData.refresh_token ? tokenData.refresh_token : undefined
+  const expiresAt = resolveExpiresAt(tokenData, accessToken)
   return {
     access_token: accessToken,
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+    ...(expiresAt ? { expires_at: expiresAt } : {}),
     user: {
       id: u.id,
       email: u.email,
@@ -158,6 +257,76 @@ function toAuthSession(accessToken: string, u: any, fallbackProvider = 'email'):
       provider: u.app_metadata?.provider || fallbackProvider,
     },
   }
+}
+
+let refreshInFlight: Promise<AuthSession | null> | null = null
+
+export async function refreshAuthSession(): Promise<AuthSession | null> {
+  if (refreshInFlight) return refreshInFlight
+  const task = (async (): Promise<AuthSession | null> => {
+    const cur = loadAuthSession()
+    if (!cur?.access_token || cur.access_token.startsWith('wx.') || !cur.refresh_token) {
+      return null
+    }
+    try {
+      const { ok, status, data } = await authPost('/auth/v1/token?grant_type=refresh_token', {
+        refresh_token: cur.refresh_token,
+      })
+      if (ok && data?.access_token) {
+        const u = data.user || cur.user
+        const built = toAuthSession(data.access_token, u, cur.user?.provider || 'email', {
+          refresh_token: data.refresh_token || cur.refresh_token,
+          expires_at: data.expires_at,
+          expires_in: data.expires_in,
+        })
+        const next: AuthSession = {
+          ...built,
+          user: {
+            ...built.user,
+            name: cur.user?.name && cur.user.name !== 'NBA 球迷' ? cur.user.name : built.user.name,
+            avatar_url: built.user.avatar_url || cur.user?.avatar_url,
+            friend_code: cur.user?.friend_code,
+            openid: cur.user?.openid,
+          },
+        }
+        saveAuthSession(next)
+        return next
+      }
+      if (status === 400 || status === 401 || status === 403) {
+        clearAuthIfTokenMatches(cur.access_token)
+      }
+      return null
+    } catch (_) {
+      return null
+    }
+  })()
+  refreshInFlight = task
+  try {
+    return await task
+  } finally {
+    if (refreshInFlight === task) refreshInFlight = null
+  }
+}
+
+export async function ensureFreshAuthSession(force = false): Promise<AuthSession | null> {
+  const cur = loadAuthSession()
+  if (!cur?.access_token) return null
+  if (cur.access_token.startsWith('wx.')) return cur
+  if (!force && !isSessionExpiringSoon(cur, 120)) return cur
+
+  if (cur.refresh_token) {
+    const refreshed = await refreshAuthSession()
+    if (refreshed) return refreshed
+    // If refresh cleared the dead session (400/401/403), return null; if transient network error, keep cur
+    return loadAuthSession()
+  }
+
+  // Legacy session without refresh_token: if already expired, clear immediately so UI recovers cleanly
+  if (isSessionExpiringSoon(cur, 0)) {
+    clearAuthIfTokenMatches(cur.access_token)
+    return null
+  }
+  return cur
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<{ session?: AuthSession; error?: string }> {
@@ -169,7 +338,7 @@ export async function signInWithEmail(email: string, password: string): Promise<
     if (!ok || !data?.access_token) {
       return { error: data?.error_description || data?.msg || data?.error?.message || '邮箱或密码错误' }
     }
-    const session = toAuthSession(data.access_token, data.user, 'email')
+    const session = toAuthSession(data.access_token, data.user, 'email', data)
     saveAuthSession(session)
     return { session }
   } catch (e: any) {
@@ -187,7 +356,7 @@ export async function signUpWithEmail(email: string, password: string): Promise<
       return { error: data?.error_description || data?.msg || data?.error?.message || '注册失败' }
     }
     if (data?.access_token && data?.user) {
-      const session = toAuthSession(data.access_token, data.user, 'email')
+      const session = toAuthSession(data.access_token, data.user, 'email', data)
       saveAuthSession(session)
       return { session }
     }
@@ -206,7 +375,7 @@ export async function signInWithWeChat(nickname?: string): Promise<{ session?: A
     const code = loginRes?.code
     if (!code) return { error: '未获取到微信登录凭证 (code)' }
 
-    const existing = loadAuthSession()
+    const existing = await ensureFreshAuthSession(false)
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (existing?.access_token) headers.Authorization = `Bearer ${existing.access_token}`
     const body: Record<string, any> = { code }
@@ -310,7 +479,7 @@ export async function signInWithApple(): Promise<{ session?: AuthSession; error?
     const given = res?.response?.givenName || ''
     const family = res?.response?.familyName || ''
     const appleName = `${given} ${family}`.trim()
-    const session = toAuthSession(data.access_token, data.user, 'apple')
+    const session = toAuthSession(data.access_token, data.user, 'apple', data)
     if (appleName && (!session.user.name || session.user.name === 'NBA 球迷')) {
       session.user.name = appleName
     }

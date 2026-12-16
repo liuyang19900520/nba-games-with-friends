@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { go } from '../../lib/hooks'
-import { loadAuthSession } from '../../lib/supabaseAuth'
+import { loadAuthSession, subscribeAuthSession } from '../../lib/supabaseAuth'
 import { openLoginWithIntent, safeBack } from '../../lib/intent'
 import { Loader, Seg } from '../../components/ui'
 
@@ -23,10 +23,15 @@ export default function HistoryPage() {
   const [roomFilterId, setRoomFilterId] = useState<number | null>(null)
   const [summaryOpen, setSummaryOpen] = useState(false)
 
+  useEffect(() => subscribeAuthSession((next) => {
+    setAuth((prev) => (prev?.access_token === next?.access_token && prev?.user?.id === next?.user?.id ? prev : next))
+  }), [])
+
   const load = async (curAuth = loadAuthSession()) => {
     if (!curAuth?.access_token) {
       setLoading(false)
       setData(null)
+      setErr('')
       return
     }
     setLoading(true)
@@ -35,13 +40,19 @@ export default function HistoryPage() {
       const res = await api.history()
       setData(res)
     } catch (e: any) {
-      setErr(e?.message || (zh ? '战绩加载失败' : 'Failed to load history'))
+      if (e?.status === 401) {
+        setAuth(null)
+        setData(null)
+        setErr('')
+      } else {
+        setErr(e?.message || (zh ? '战绩加载失败' : 'Failed to load history'))
+      }
     } finally {
       setLoading(false)
     }
   }
 
-  useEffect(() => { load(auth) }, [auth?.access_token])
+  useEffect(() => { load(auth) }, [auth?.user?.id])
   useDidShow(() => {
     const next = loadAuthSession()
     setAuth(next)
@@ -57,7 +68,7 @@ export default function HistoryPage() {
     if (!hasUnsettled || !auth?.access_token) return
     const timer = setInterval(() => { api.history().then(setData).catch(() => {}) }, 60_000)
     return () => clearInterval(timer)
-  }, [hasUnsettled, auth?.access_token])
+  }, [hasUnsettled, auth?.user?.id])
 
   const roomOptions = useMemo(() => {
     const map = new Map<number, string>()

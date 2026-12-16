@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { go } from '../../lib/hooks'
-import { loadAuthSession } from '../../lib/supabaseAuth'
+import { loadAuthSession, subscribeAuthSession } from '../../lib/supabaseAuth'
 import { openLoginWithIntent, safeBack, saveFriendPlayContext } from '../../lib/intent'
 import { Loader } from '../../components/ui'
 
@@ -23,10 +23,15 @@ export default function FriendsPage() {
   const [busy, setBusy] = useState(false)
   const [playTarget, setPlayTarget] = useState<any>(null)
 
+  useEffect(() => subscribeAuthSession((next) => {
+    setAuth((prev) => (prev?.access_token === next?.access_token && prev?.user?.id === next?.user?.id ? prev : next))
+  }), [])
+
   const load = async (curAuth = loadAuthSession()) => {
     if (!curAuth?.access_token) {
       setLoading(false)
       setData(null)
+      setErr('')
       return
     }
     setLoading(true)
@@ -36,13 +41,19 @@ export default function FriendsPage() {
       setData(fr)
       setGroups(me?.groups || [])
     } catch (e: any) {
-      setErr(e?.message || (zh ? '好友列表加载失败' : 'Failed to load friends'))
+      if (e?.status === 401) {
+        setAuth(null)
+        setData(null)
+        setErr('')
+      } else {
+        setErr(e?.message || (zh ? '好友列表加载失败' : 'Failed to load friends'))
+      }
     } finally {
       setLoading(false)
     }
   }
 
-  useEffect(() => { load(auth) }, [auth?.access_token])
+  useEffect(() => { load(auth) }, [auth?.user?.id])
   useDidShow(() => {
     const next = loadAuthSession()
     setAuth(next)

@@ -5,7 +5,7 @@
 //               H5: same origin (lazy-loaded per path). weapp: fetched from the deployed H5 site (2MB package limit).
 // Cache: in-memory + Taro storage (stale-while-revalidate-ish TTL).
 import Taro from '@tarojs/taro'
-import { loadAuthSession } from './supabaseAuth'
+import { clearAuthIfTokenMatches, ensureFreshAuthSession, refreshAuthSession } from './supabaseAuth'
 
 const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 const MODE = process.env.TARO_APP_API_MODE || 'request'
@@ -70,12 +70,15 @@ async function transport(path: string, fresh = false): Promise<any> {
   return r.data
 }
 
-/** Authenticated request (no local cache). Supports both direct HTTPS and WeChat Cloud Function proxy. */
-export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: any): Promise<T> {
-  const session = loadAuthSession()
+async function sendAuthOnce<T = any>(
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  accessToken?: string,
+  data?: any,
+): Promise<{ status: number; body: any; errorMsg?: string }> {
   const header: Record<string, string> = { 'content-type': 'application/json' }
   if (method === 'GET') header['cache-control'] = 'no-cache'
-  if (session?.access_token) header.Authorization = `Bearer ${session.access_token}`
+  if (accessToken) header.Authorization = `Bearer ${accessToken}`
 
   if (MODE === 'cloud' && process.env.TARO_ENV === 'weapp') {
     ensureCloudInit()
@@ -84,10 +87,9 @@ export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DEL
       data: { target: 'api', method, path, headers: header, body: data },
     })
     const res = r.result || {}
-    if (res.status && res.status >= 400) {
-      throw new ApiError(res.status, res.body?.error?.message || `HTTP ${res.status}`)
-    }
-    return (res.body ?? res) as T
+    const status = Number(res.status) || 200
+    const body = (res.body ?? res) as T
+    return { status, body, errorMsg: status >= 400 ? (res.body?.error?.message || `HTTP ${status}`) : undefined }
   }
 
   const r = await Taro.request({
@@ -97,8 +99,38 @@ export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DEL
     header,
     timeout: 30000,
   })
-  if (r.statusCode >= 400) throw new ApiError(r.statusCode, (r.data as any)?.error?.message || `HTTP ${r.statusCode}`)
-  return r.data as T
+  return {
+    status: r.statusCode,
+    body: r.data as T,
+    errorMsg: r.statusCode >= 400 ? ((r.data as any)?.error?.message || `HTTP ${r.statusCode}`) : undefined,
+  }
+}
+
+/** Authenticated request (no local cache). Auto-refreshes Supabase JWT before expiry & retries once on 401. */
+export async function requestAuth<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: any): Promise<T> {
+  const session = await ensureFreshAuthSession(false)
+  const firstToken = session?.access_token
+  const res = await sendAuthOnce<T>(method, path, firstToken, data)
+  if (res.status < 400) return res.body as T
+
+  if (res.status === 401 && firstToken) {
+    if (!firstToken.startsWith('wx.') && session?.refresh_token) {
+      const refreshed = await refreshAuthSession()
+      if (refreshed?.access_token && refreshed.access_token !== firstToken) {
+        const retry = await sendAuthOnce<T>(method, path, refreshed.access_token, data)
+        if (retry.status < 400) return retry.body as T
+        if (retry.status === 401) {
+          clearAuthIfTokenMatches(refreshed.access_token)
+        }
+        throw new ApiError(retry.status, retry.errorMsg || `HTTP ${retry.status}`)
+      }
+    } else {
+      // Unrefreshable expired session (e.g. legacy token without refresh_token, or invalid wx token)
+      clearAuthIfTokenMatches(firstToken)
+    }
+  }
+
+  throw new ApiError(res.status, res.errorMsg || `HTTP ${res.status}`)
 }
 
 /** GET with cache. ttl seconds (default 60). Set fresh=true to bypass local cache for live polling. */

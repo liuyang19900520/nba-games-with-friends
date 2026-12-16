@@ -6,7 +6,7 @@ import Taro, { useDidShow, useRouter } from '@tarojs/taro'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
-import { loadAuthSession } from '../../lib/supabaseAuth'
+import { loadAuthSession, subscribeAuthSession } from '../../lib/supabaseAuth'
 import { DEFAULT_SALARY_CAP } from '../../lib/scoring'
 import { saveActiveContext, loadActiveContext } from '../../lib/sessionStore'
 import { openLoginWithIntent, clearReturnIntent, safeBack } from '../../lib/intent'
@@ -22,6 +22,10 @@ export default function RoomJoinPage() {
   const [alreadyRoom, setAlreadyRoom] = useState<any>(null)
   const [busy, setBusy] = useState(false)
   const [errMsg, setErrMsg] = useState('')
+
+  useEffect(() => subscribeAuthSession((next) => {
+    setAuth((prev) => (prev?.access_token === next?.access_token && prev?.user?.id === next?.user?.id ? prev : next))
+  }), [])
 
   useEffect(() => {
     Taro.setNavigationBarTitle({ title: initCode ? (zh ? '加入房间确认' : 'Join Room') : (zh ? '输入房间码' : 'Join by Code') }).catch(() => {})
@@ -43,7 +47,7 @@ export default function RoomJoinPage() {
 
   useEffect(() => {
     checkMembership(code, auth)
-  }, [code, auth?.access_token])
+  }, [code, auth?.user?.id])
 
   useDidShow(() => {
     const nextAuth = loadAuthSession()

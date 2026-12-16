@@ -18,7 +18,7 @@ import {
 import { STRATEGIES, AiStrategy } from '../../lib/aiLineup'
 import { normalizeRules } from '../../lib/fantasy'
 import { loadMeta } from '../../lib/meta'
-import { loadAuthSession } from '../../lib/supabaseAuth'
+import { ensureFreshAuthSession, loadAuthSession, subscribeAuthSession } from '../../lib/supabaseAuth'
 import {
   ORDERED_SLOTS, slotLabel, getPlayerGameInfo, injuryRiskLabel,
   validateLineup, canFormAnyValidLineup, smartFillLineup,
@@ -95,9 +95,14 @@ export default function Daily5Page() {
 
   const [loadingContext, setLoadingContext] = useState(true)
   const [loadErr, setLoadErr] = useState('')
+  const [authExpired, setAuthExpired] = useState(false)
   const [membershipError, setMembershipError] = useState('')
   const [pollErr, setPollErr] = useState('')
   const [lastCheckedAt, setLastCheckedAt] = useState<string>('')
+
+  useEffect(() => subscribeAuthSession((next) => {
+    setAuth((prev) => (prev?.access_token === next?.access_token && prev?.user?.id === next?.user?.id ? prev : next))
+  }), [])
   const [locking, setLocking] = useState(false)
   const [scoreFlash, setScoreFlash] = useState(false)
 
@@ -204,6 +209,7 @@ export default function Daily5Page() {
     if (!opts?.silent) {
       setLoadingContext(true)
       setLoadErr('')
+      setAuthExpired(false)
       setMembershipError('')
       setPollErr('')
       setEditingLocked(false)
@@ -225,9 +231,26 @@ export default function Daily5Page() {
       if (seq !== reqSeqRef.current) return
       setDayGames(gRes?.games || [])
 
-      // 2. If signed in, verify membership & groups via /me, then load lineup + matchups
-      let resolvedRoom = targetRoom
+      // 2. Proactively refresh Supabase token if expiring; handle unrefreshable expired sessions cleanly
+      let activeAuth = curAuth
       if (curAuth?.access_token) {
+        activeAuth = await ensureFreshAuthSession(false)
+        if (seq !== reqSeqRef.current) return
+        if (!activeAuth?.access_token) {
+          setAuth(null)
+          if (targetRoom.id) {
+            setAuthExpired(true)
+            return
+          }
+          if (!opts?.silent) {
+            Taro.showToast({ title: zh ? '登录状态已过期，请重新登录' : 'Session expired, please sign in again', icon: 'none' })
+          }
+        }
+      }
+
+      // 3. If signed in, verify membership & groups via /me, then load lineup + matchups
+      let resolvedRoom = targetRoom
+      if (activeAuth?.access_token) {
         const me = await api.me()
         if (seq !== reqSeqRef.current) return
         const myGroups: any[] = me?.groups || []
@@ -341,7 +364,21 @@ export default function Daily5Page() {
     } catch (e: any) {
       if (seq !== reqSeqRef.current) return
       const msg = e?.message || (zh ? '未能读取这个房间' : 'Failed to load room')
-      if (e?.status === 403) {
+      if (e?.status === 401) {
+        setAuth(null)
+        if (targetRoom.id) {
+          setAuthExpired(true)
+        } else {
+          const solo = soloRoomState()
+          saveActiveContext({ roomId: null, room: solo, gameDate: targetDate })
+          const draft = loadScopedDraft(null, targetDate, 'guest')
+          setSlots(draft.slots || {})
+          setLoadErr('')
+          if (!opts?.silent) {
+            Taro.showToast({ title: zh ? '登录状态已过期，请重新登录' : 'Session expired, please sign in again', icon: 'none' })
+          }
+        }
+      } else if (e?.status === 403) {
         setMembershipError(msg)
       } else if (opts?.silent) {
         setPollErr(zh ? '更新失败 · 重试' : 'Update failed · Retry')
@@ -355,11 +392,12 @@ export default function Daily5Page() {
     }
   }
 
-  // Reload whenever room.id, gameDate, or auth session changes
+  // Reload whenever room.id, gameDate, or signed-in user identity changes (NOT on silent token refresh!)
+  const authUserId = auth?.user?.id || ''
   useEffect(() => {
     if (!gameDate) return
     fetchRoomDateContext(room, gameDate, { currentAuth: auth })
-  }, [room.id, gameDate, auth?.access_token])
+  }, [room.id, gameDate, authUserId])
 
   // Sync URL query params (?roomId=...&gameDate=...) when deep-linked while LineupPage is already mounted (H5 hashchange / Taro reuse)
   const applyExplicitRouteParams = useCallback(() => {
@@ -472,7 +510,7 @@ export default function Daily5Page() {
       fetchRoomDateContext(room, gameDate, { silent: true })
     }, 60_000)
     return () => clearInterval(timer)
-  }, [shouldPoll, room.id, gameDate, auth?.access_token])
+  }, [shouldPoll, room.id, gameDate, authUserId])
 
   // Lineup validation
   const validation = useMemo(
@@ -920,8 +958,39 @@ export default function Daily5Page() {
         </View>
       )}
 
-      {/* Lost Membership Guard */}
-      {membershipError ? (
+      {/* Auth Expired Guard (private friend room) */}
+      {authExpired ? (
+        <View className='card' style={{ padding: '22px 16px', textAlign: 'center', marginTop: '12px' }}>
+          <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
+            {zh ? '登录状态已过期' : 'Session Expired'}
+          </Text>
+          <Text className='dim small' style={{ display: 'block', margin: '8px 0 16px' }}>
+            {zh ? '请重新登录以读取好友房间阵容，或先切回个人单排。' : 'Please sign in again to access this room, or switch to Solo.'}
+          </Text>
+          <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
+            <View
+              className='btn secondary'
+              onClick={() => {
+                setAuthExpired(false)
+                setRoom(soloRoomState())
+              }}
+            >
+              <Text>{zh ? '回到个人单排' : 'Go to Solo'}</Text>
+            </View>
+            <View
+              className='btn primary'
+              onClick={() => openLoginWithIntent({
+                action: 'open_room',
+                reasonZh: `重新登录以进入「${room.name}」`,
+                reasonEn: `Sign in again to open "${room.name}"`,
+                returnUrl: `/pages/lineup/index?roomId=${room.id}&gameDate=${gameDate}`,
+              })}
+            >
+              <Text>{zh ? '重新登录' : 'Sign In'}</Text>
+            </View>
+          </View>
+        </View>
+      ) : membershipError ? (
         <View className='card' style={{ padding: '22px 16px', textAlign: 'center', marginTop: '12px' }}>
           <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
             {zh ? '无法访问该房间' : 'Room Unavailable'}

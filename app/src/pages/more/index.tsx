@@ -8,7 +8,7 @@ import { api } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
-  AuthSession, IS_WEAPP, loadAuthSession, isSuperAdmin, updateLocalAuthUser,
+  AuthSession, IS_WEAPP, loadAuthSession, isSuperAdmin, subscribeAuthSession, updateLocalAuthUser,
 } from '../../lib/supabaseAuth'
 import { openLoginWithIntent } from '../../lib/intent'
 import BottomNav from '../../components/BottomNav'
@@ -44,7 +44,10 @@ export default function MePage() {
     } catch (_) {}
   }
 
-  useEffect(() => { refreshCounts(auth) }, [auth?.access_token])
+  useEffect(() => subscribeAuthSession((next) => {
+    setAuth((prev) => (prev?.access_token === next?.access_token && prev?.user?.id === next?.user?.id ? prev : next))
+  }), [])
+  useEffect(() => { refreshCounts(auth) }, [auth?.user?.id])
   useDidShow(() => {
     const next = loadAuthSession()
     setAuth((prev) => (prev?.access_token === next?.access_token ? prev : next))

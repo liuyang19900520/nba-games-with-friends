@@ -1,6 +1,6 @@
 import { PropsWithChildren, useEffect } from 'react'
 import Taro, { useDidShow, useLaunch } from '@tarojs/taro'
-import { consumeGoogleOAuthCallback } from './lib/supabaseAuth'
+import { consumeGoogleOAuthCallback, ensureFreshAuthSession } from './lib/supabaseAuth'
 import { loadMeta } from './lib/meta'
 import { consumeReturnIntent, peekReturnIntent, saveReturnIntent } from './lib/intent'
 import { loadStartTabPref } from './lib/sessionStore'
@@ -52,12 +52,14 @@ function App({ children }: PropsWithChildren<any>) {
   })
 
   useDidShow(() => {
-    // Refresh authoritative /meta.today_et when returning to foreground
+    // Refresh authoritative /meta.today_et and keep Supabase token fresh when returning to foreground
     loadMeta(true)
+    ensureFreshAuthSession(false).catch(() => {})
   })
 
   useEffect(() => {
     loadMeta(false)
+    ensureFreshAuthSession(false).catch(() => {})
     if (typeof window !== 'undefined') {
       const cap = (window as any).Capacitor
       if (cap?.isNativePlatform?.() && cap?.Plugins?.StatusBar) {
