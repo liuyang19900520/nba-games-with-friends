@@ -4,6 +4,7 @@ import { consumeGoogleOAuthCallback, ensureFreshAuthSession } from './lib/supaba
 import { loadMeta } from './lib/meta'
 import { consumeReturnIntent, peekReturnIntent, saveReturnIntent } from './lib/intent'
 import { loadStartTabPref } from './lib/sessionStore'
+import { bindWeappUpdateManager, ensureWeappCloudInit } from './lib/weappCloud'
 import './app.less'
 
 let coldStartHandled = false
@@ -30,6 +31,8 @@ function isDefaultEntryHash(): boolean {
 
 function App({ children }: PropsWithChildren<any>) {
   useLaunch((options) => {
+    ensureWeappCloudInit()
+    bindWeappUpdateManager()
     loadMeta(true)
     const inv = String(options?.query?.invite || '').trim().replace(/^#/, '')
     if (inv) {

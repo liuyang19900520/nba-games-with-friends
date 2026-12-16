@@ -6,11 +6,11 @@
 // Cache: in-memory + Taro storage (stale-while-revalidate-ish TTL).
 import Taro from '@tarojs/taro'
 import { clearAuthIfTokenMatches, ensureFreshAuthSession, refreshAuthSession } from './supabaseAuth'
+import { ensureWeappCloudInit } from './weappCloud'
 
 const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 const MODE = process.env.TARO_APP_API_MODE || 'request'
 const mem = new Map<string, { t: number; v: any }>()
-let cloudInited = false
 /** where /mock and /img live: same origin for H5, the deployed H5 site for the mini program */
 export const STATIC_BASE = (process.env.TARO_APP_STATIC_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
 export const asset = (u?: string | null) => {
@@ -38,10 +38,7 @@ function URLSearchParamsLite(qs: string): any {
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg) } }
 
 function ensureCloudInit() {
-  if (!cloudInited) {
-    wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined })
-    cloudInited = true
-  }
+  ensureWeappCloudInit()
 }
 
 async function transport(path: string, fresh = false): Promise<any> {

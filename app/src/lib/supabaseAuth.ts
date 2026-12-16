@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro'
+import { ensureWeappCloudInit } from './weappCloud'
 
 const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
 const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY'
@@ -7,7 +8,6 @@ const API_BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5
 const SESSION_KEY = 'supabase:session:v1'
 export const IS_WEAPP = process.env.TARO_ENV === 'weapp'
 const isH5 = () => Taro.getEnv() === Taro.ENV_TYPE.WEB && typeof window !== 'undefined'
-let authCloudInited = false
 
 export interface AuthUser {
   id: string
@@ -137,10 +137,7 @@ export function promptSignIn() {
 
 async function authPost(path: string, body: Record<string, any>): Promise<{ ok: boolean; status: number; data: any }> {
   if (API_MODE === 'cloud' && IS_WEAPP && typeof wx !== 'undefined' && wx.cloud) {
-    if (!authCloudInited) {
-      wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined })
-      authCloudInited = true
-    }
+    ensureWeappCloudInit()
     const r: any = await wx.cloud.callFunction({
       name: 'api',
       data: {
@@ -384,10 +381,7 @@ export async function signInWithWeChat(nickname?: string): Promise<{ session?: A
     let status = 500
     let data: any = null
     if (API_MODE === 'cloud' && typeof wx !== 'undefined' && wx.cloud) {
-      if (!authCloudInited) {
-        wx.cloud.init({ env: process.env.TARO_APP_CLOUD_ENV || undefined })
-        authCloudInited = true
-      }
+      ensureWeappCloudInit()
       const r: any = await wx.cloud.callFunction({
         name: 'api',
         data: { target: 'api', method: 'POST', path: '/api/v1/auth/wechat', headers, body },
