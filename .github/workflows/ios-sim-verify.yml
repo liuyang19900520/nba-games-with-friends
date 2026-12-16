@@ -99,7 +99,8 @@ jobs:
 
           sleep 5
           xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/diag/sim_8s.png" || true
-          echo "Process alive at 8s? $(ps -p "$APP_PID" -o pid=,comm= || echo DEAD)"
+          ALIVE_8S=$(ps -p "$APP_PID" -o pid=,comm= || true)
+          echo "Process alive at 8s? ${ALIVE_8S:-DEAD}"
 
           echo "=== Unified Simulator Logs (App / Capacitor / WebKit) ==="
           xcrun simctl spawn "$SIM_UDID" log show --last 2m --style compact \
@@ -109,9 +110,14 @@ jobs:
 
           echo "=== Crash Reports ==="
           ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -n 30 || true
-          for f in ~/Library/Logs/DiagnosticReports/*App*; do
-            [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/diag/" && head -n 80 "$f"
+          for f in ~/Library/Logs/DiagnosticReports/App-*.ips; do
+            [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/diag/" && head -n 40 "$f"
           done || true
+
+          if [ -z "$ALIVE_8S" ]; then
+            echo "ERROR: App crashed before 8s!"
+            exit 1
+          fi
 
       - name: Audit Final Cloud-Signed Release IPA (export only, no TestFlight upload)
         if: ${{ inputs.audit_ipa }}

@@ -167,8 +167,11 @@ console.log('Wrote App.entitlements with Sign in with Apple capability.');
 //    - CFBundleDisplayName = MVB&Kings
 //    - UIUserInterfaceStyle = Dark (eliminates Light Mode white window/safe-area bars on iPhone)
 //    - UIStatusBarStyle = UIStatusBarStyleLightContent (crisp white status bar text on dark canvas)
+//    - UIApplicationSceneManifest (mandatory UIScene lifecycle for iOS 27 SDK / Xcode 27!)
+//    - Remove legacy UIMainStoryboardFile (superseded by UIApplicationSceneManifest)
 //    - Lock iPhone to Portrait so notch/Dynamic Island never creates side bars on accidental rotation
 let infoPlist = fs.readFileSync(infoPlistPath, 'utf8');
+infoPlist = infoPlist.replace(/\s*<key>UIMainStoryboardFile<\/key>\s*<string>[^<]*<\/string>/g, '');
 const extraPlistEntries = [];
 if (!infoPlist.includes('ITSAppUsesNonExemptEncryption')) {
   extraPlistEntries.push('\t<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>');
@@ -178,6 +181,25 @@ if (!infoPlist.includes('UIUserInterfaceStyle')) {
 }
 if (!infoPlist.includes('UIStatusBarStyle')) {
   extraPlistEntries.push('\t<key>UIStatusBarStyle</key>\n\t<string>UIStatusBarStyleLightContent</string>');
+}
+if (!infoPlist.includes('UIApplicationSceneManifest')) {
+  extraPlistEntries.push(`\t<key>UIApplicationSceneManifest</key>
+\t<dict>
+\t\t<key>UIApplicationSupportsMultipleScenes</key>
+\t\t<false/>
+\t\t<key>UISceneConfigurations</key>
+\t\t<dict>
+\t\t\t<key>UIWindowSceneSessionRoleApplication</key>
+\t\t\t<array>
+\t\t\t\t<dict>
+\t\t\t\t\t<key>UISceneConfigurationName</key>
+\t\t\t\t\t<string>Default Configuration</string>
+\t\t\t\t\t<key>UISceneDelegateClassName</key>
+\t\t\t\t\t<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+\t\t\t\t</dict>
+\t\t\t</array>
+\t\t</dict>
+\t</dict>`);
 }
 if (extraPlistEntries.length > 0) {
   infoPlist = infoPlist.replace('</dict>\n</plist>', `${extraPlistEntries.join('\n')}\n</dict>\n</plist>`);
@@ -191,7 +213,7 @@ infoPlist = infoPlist.replace(
   '<key>UISupportedInterfaceOrientations</key>\n\t<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t</array>',
 );
 fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
-console.log('Patched Info.plist (Dark UIUserInterfaceStyle, LightContent status bar, Portrait iPhone, DisplayName).');
+console.log('Patched Info.plist (UIApplicationSceneManifest, Dark UIUserInterfaceStyle, LightContent status bar, Portrait iPhone, DisplayName).');
 
 // 3. Patch LaunchScreen.storyboard: replace white systemBackgroundColor with #152137 matching splash.png
 if (fs.existsSync(launchStoryboardPath)) {
@@ -208,20 +230,75 @@ if (fs.existsSync(launchStoryboardPath)) {
   console.log('Patched LaunchScreen.storyboard background color to #152137.');
 }
 
-// 4. Patch AppDelegate.swift: paint UIWindow & rootViewController background #090D16 to guarantee zero white borders
+// 4. Write UIScene-compliant AppDelegate.swift + SceneDelegate (required by iOS 27 SDK / Xcode 27)
+//    Also paints UIWindow & CAPBridgeViewController root view #090D16 to guarantee zero white borders.
 if (fs.existsSync(appDelegatePath)) {
-  let ad = fs.readFileSync(appDelegatePath, 'utf8');
-  if (!ad.includes('0.0352941176')) {
-    ad = ad.replace(
-      'return true',
-      `let darkBg = UIColor(red: 0.0352941176, green: 0.0509803922, blue: 0.0862745098, alpha: 1.0)
-        window?.backgroundColor = darkBg
-        window?.rootViewController?.view.backgroundColor = darkBg
-        return true`,
-    );
-    fs.writeFileSync(appDelegatePath, ad, 'utf8');
-    console.log('Patched AppDelegate.swift with #090D16 window & root view background.');
-  }
+  const sceneAppDelegateSwift = `import UIKit
+import Capacitor
+
+@main
+class AppDelegate: UIResponder, UIApplicationDelegate {
+
+    var window: UIWindow?
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+
+    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+    }
+
+    func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
+        return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
+    }
+}
+
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+
+        let darkBg = UIColor(red: 0.0352941176, green: 0.0509803922, blue: 0.0862745098, alpha: 1.0)
+        let window = UIWindow(windowScene: windowScene)
+        window.backgroundColor = darkBg
+
+        let bridgeVC = CAPBridgeViewController()
+        bridgeVC.view.backgroundColor = darkBg
+        window.rootViewController = bridgeVC
+        window.makeKeyAndVisible()
+
+        self.window = window
+        (UIApplication.shared.delegate as? AppDelegate)?.window = window
+
+        if let urlContext = connectionOptions.urlContexts.first {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: urlContext.url, options: [:])
+        }
+        if let userActivity = connectionOptions.userActivities.first {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: userActivity, restorationHandler: { _ in })
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        guard let url = URLContexts.first?.url else { return }
+        _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: userActivity, restorationHandler: { _ in })
+    }
+}
+`;
+  fs.writeFileSync(appDelegatePath, sceneAppDelegateSwift, 'utf8');
+  console.log('Wrote UIScene-compliant AppDelegate.swift + SceneDelegate with #090D16 window background.');
 }
 
 // 5. Patch project.pbxproj: DEVELOPMENT_TEAM, CODE_SIGN_STYLE, CODE_SIGN_ENTITLEMENTS, versions
