@@ -12,3 +12,4 @@ espn-cache/
 .DS_Store
 screens/
 supabase/.temp/
+tests/staging*

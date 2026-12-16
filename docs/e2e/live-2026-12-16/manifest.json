@@ -1,0 +1,64 @@
+{
+  "manifest_created_at": {
+    "utc": "2026-12-16T00:47:08.621Z",
+    "jst": "2026-12-16 09:47:08 JST",
+    "timestamp_ms": 1797382028621
+  },
+  "environment": "ISOLATED_STAGING (PGlite : 45547, AuthStub, Local API, zero prod DB writes)",
+  "contest_date": "2026-12-15",
+  "control_date": "2026-12-16",
+  "target_games": [
+    {
+      "id": 225,
+      "matchup": "SAS @ CLE",
+      "start_time_utc": "2026-12-16T01:00:00.000Z",
+      "role": "early_target"
+    },
+    {
+      "id": 224,
+      "matchup": "DEN @ POR",
+      "start_time_utc": "2026-12-16T04:00:00.000Z",
+      "role": "late_target"
+    }
+  ],
+  "control_games_count": 13,
+  "room": {
+    "id": 1,
+    "name": "12/16 实况真赛实测房 (SAS@CLE + DEN@POR)",
+    "invite_code": "14593ca8",
+    "salary_cap": 185000000
+  },
+  "lineups": {
+    "userA": {
+      "nickname": "LiveTestUserA",
+      "slots": {
+        "C": 191,
+        "F1": 180,
+        "F2": 53,
+        "G1": 299,
+        "G2": 265
+      },
+      "total_salary": 116756910,
+      "locked": true,
+      "provisional_status": "pending"
+    },
+    "userB": {
+      "nickname": "LiveTestUserB",
+      "slots": {
+        "C": 303,
+        "F1": 310,
+        "F2": 39,
+        "G1": 179,
+        "G2": 50
+      },
+      "total_salary": 149719902,
+      "locked": true,
+      "provisional_status": "pending"
+    }
+  },
+  "pre_game_verification": {
+    "settlement_status": "pending",
+    "is_final": false,
+    "entries_count": 2
+  }
+}
