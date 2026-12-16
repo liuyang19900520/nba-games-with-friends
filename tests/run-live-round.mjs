@@ -185,6 +185,7 @@ export async function runRound() {
 
     // Seed games from production API for 2026-12-15
     for (const g of prodDate15.games || []) {
+      if (g.id === 281 || g.id === 282) continue;
       const startTime = g.id === 224 ? '2026-12-16T04:00:00.000Z' : g.start_time;
       await pglite.query(
         `INSERT INTO public.games (id, season, season_type, game_date, start_time, home_team_id, away_team_id, state, status, status_zh, status_detail, meta)
@@ -453,6 +454,7 @@ export async function runRound() {
   }
 
   console.log(`[4.5/6] Checking live games & syncing ESPN box scores if in progress ...`);
+  await pglite.query(`DELETE FROM public.games WHERE id IN (281, 282)`);
   const syncRes = await runSyncOnce(databaseUrl);
   console.log(`Sync status: code=${syncRes.code}\nOutput:\n${syncRes.out}`);
 

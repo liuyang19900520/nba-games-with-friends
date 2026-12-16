@@ -197,7 +197,8 @@ export async function settleLineups(
            LEFT JOIN public.teams t ON t.id = p.team_id
            LEFT JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
            LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
-           WHERE p.id = ANY($1::bigint[])`,
+           WHERE p.id = ANY($1::bigint[])
+           ORDER BY (CASE g.state WHEN 'in' THEN 1 WHEN 'final' THEN 2 WHEN 'pre' THEN 3 ELSE 4 END) ASC, s.pts IS NOT NULL DESC, g.id ASC`,
           [pidArr, opts.date],
         )
       : [];
@@ -206,6 +207,7 @@ export async function settleLineups(
     const gameReadinessByGameId = new Map<number, GameBoxReadiness>();
     for (const r of statRows) {
       const pid = Number(r.player_id);
+      if (rowByPid.has(pid)) continue;
       rowByPid.set(pid, r);
       if (r.game_id) {
         gameReadinessByGameId.set(Number(r.game_id), classifyGameReadiness(r));

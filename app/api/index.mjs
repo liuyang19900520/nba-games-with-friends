@@ -1588,13 +1588,15 @@ async function settleLineups(queryFn, opts) {
            LEFT JOIN public.teams t ON t.id = p.team_id
            LEFT JOIN public.games g ON g.game_date = $2::date AND (g.home_team_id = p.team_id OR g.away_team_id = p.team_id)
            LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
-           WHERE p.id = ANY($1::bigint[])`,
+           WHERE p.id = ANY($1::bigint[])
+           ORDER BY (CASE g.state WHEN 'in' THEN 1 WHEN 'final' THEN 2 WHEN 'pre' THEN 3 ELSE 4 END) ASC, s.pts IS NOT NULL DESC, g.id ASC`,
       [pidArr, opts.date]
     ) : [];
     const rowByPid = /* @__PURE__ */ new Map();
     const gameReadinessByGameId = /* @__PURE__ */ new Map();
     for (const r of statRows) {
       const pid = Number(r.player_id);
+      if (rowByPid.has(pid)) continue;
       rowByPid.set(pid, r);
       if (r.game_id) {
         gameReadinessByGameId.set(Number(r.game_id), classifyGameReadiness(r));
@@ -3492,13 +3494,16 @@ async function getMatchups(req) {
         LEFT JOIN public.teams at ON at.id = g.away_team_id
         LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
         WHERE p.id = ANY($1::bigint[])
+        ORDER BY (CASE g.state WHEN 'in' THEN 1 WHEN 'final' THEN 2 WHEN 'pre' THEN 3 ELSE 4 END) ASC, s.pts IS NOT NULL DESC, g.id ASC
       `, [pidArray, date]) : [];
   const boxByPlayer = /* @__PURE__ */ new Map();
   const readinessByPlayer = /* @__PURE__ */ new Map();
   for (const r of realStatsRows) {
+    const pid = Number(r.player_id);
+    if (readinessByPlayer.has(pid)) continue;
     const state = r.game_state || "none";
     const readiness = classifyGameReadiness(r);
-    readinessByPlayer.set(Number(r.player_id), { gameId: r.game_id ? Number(r.game_id) : null, readiness });
+    readinessByPlayer.set(pid, { gameId: r.game_id ? Number(r.game_id) : null, readiness });
     const isHome = r.home_team_id && Number(r.home_team_id) === Number(r.player_team_id);
     const opponent = r.game_id ? isHome ? r.away_team : r.home_team : null;
     const statusText = readiness === "missing_stats" ? "\u5F85\u7EDF\u8BA1" : state === "final" ? "\u5DF2\u5B8C\u8D5B" : state === "in" ? `${r.period ? `Q${r.period}` : "\u8FDB\u884C\u4E2D"} ${r.clock || ""}`.trim() : state === "pre" ? "\u672A\u5F00\u8D5B" : "\u672C\u65E5\u65E0\u8D5B";

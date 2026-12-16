@@ -1538,15 +1538,18 @@ async function getMatchups(req: Req): Promise<Res> {
         LEFT JOIN public.teams at ON at.id = g.away_team_id
         LEFT JOIN public.player_game_stats s ON s.game_id = g.id AND s.player_id = p.id
         WHERE p.id = ANY($1::bigint[])
+        ORDER BY (CASE g.state WHEN 'in' THEN 1 WHEN 'final' THEN 2 WHEN 'pre' THEN 3 ELSE 4 END) ASC, s.pts IS NOT NULL DESC, g.id ASC
       `, [pidArray, date])
     : [];
 
   const boxByPlayer = new Map<number, any>();
   const readinessByPlayer = new Map<number, { gameId: number | null; readiness: GameBoxReadiness }>();
   for (const r of realStatsRows) {
+    const pid = Number(r.player_id);
+    if (readinessByPlayer.has(pid)) continue;
     const state = r.game_state || "none";
     const readiness = classifyGameReadiness(r);
-    readinessByPlayer.set(Number(r.player_id), { gameId: r.game_id ? Number(r.game_id) : null, readiness });
+    readinessByPlayer.set(pid, { gameId: r.game_id ? Number(r.game_id) : null, readiness });
 
     const isHome = r.home_team_id && Number(r.home_team_id) === Number(r.player_team_id);
     const opponent = r.game_id ? (isHome ? r.away_team : r.home_team) : null;

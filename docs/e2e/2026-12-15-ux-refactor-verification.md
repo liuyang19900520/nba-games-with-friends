@@ -61,6 +61,7 @@ Read-only fetch of real completed `2026-12-14` NBA games and box scores from `ht
 | 01 | `2026-12-16T00:47:15Z` | `SAS@CLE: pre`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-01-pregame-daily5-390px.png`<br>`round-01-pregame-room-390px.png` | Pre-game room setup & 5-player lineup lock before tip-off |
 | 02 | `2026-12-16T00:48:48Z` | `SAS@CLE: pre`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-02-pregame-daily5-390px.png`<br>`round-02-pregame-room-390px.png` | Pre-game baseline & idempotency verification |
 | 03 | `2026-12-16T01:07:57Z` | `SAS@CLE: pre (0-0)`, `DEN@POR: pre` | `pending` (Rank 1 / 2) | `round-03-pregame-daily5-390px.png`<br>`round-03-pregame-room-390px.png` | Scheduled tip-off window; live ESPN sync executed (`items=2`); mobile H5 login & Daily 5 / Room views verified |
+| 04 | `2026-12-16T01:39:32Z` | `SAS@CLE: in (Q1 54.7s 33-29)`, `DEN@POR: pre` | `live` (UserA: 16.9 Prov. 1, UserB: 10.1 Prov. 2) | `round-04-live-daily5-390px.png`<br>`round-04-live-room-390px.png` | Real live ESPN box scores ingested (27 items); live fantasy scoring actively accumulating without premature rank; mobile H5 Daily 5 & Room views verified |
 
 - **Next Action**: Automated recurring verification trigger (`ee7c34d7-6fda-5971-a381-dfd640981daa`, firing every 30m) continues to observe in-game live score ingestion, auto-polling rank transitions, Game 2 start, and final settlement write-back. Once all picked games reach `final` and history is verified, Section 4 will be finalized to PASS and the trigger will be retired.
 
