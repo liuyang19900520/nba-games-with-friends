@@ -1,0 +1,194 @@
+name: iOS Simulator & Signed IPA Diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      audit_ipa:
+        description: 'Also run Release archive + Cloud Signing export (no upload) to verify final IPA signatures & entitlements'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  sim-and-ipa-audit:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Xcode & Simulator Runtimes
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -E "iPhone|== " | head -n 40
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            mobile/package-lock.json
+
+      - name: Build H5 bundle for iOS
+        working-directory: app
+        env:
+          TARO_APP_API_BASE: https://nba-v2.vercel.app
+          TARO_APP_STATIC_BASE: https://nba-v2.vercel.app
+        run: |
+          npm ci
+          npm run build:h5
+
+      - name: Prepare Capacitor iOS project
+        working-directory: mobile
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_MARKETING_VERSION: 2.0.0
+          IOS_BUILD_NUMBER: 999
+        run: |
+          npm ci
+          npm run ios:prepare
+          echo "=== ios/App/App/capacitor.config.json ==="
+          cat ios/App/App/capacitor.config.json
+          echo "=== ios/App/App/Info.plist ==="
+          cat ios/App/App/Info.plist
+
+      - name: Build, Boot & Launch in Real iPhone Simulator
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag"
+          SIM_UDID=$(xcrun simctl list devices available -j | node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const all = Object.entries(data.devices)
+              .filter(([rt]) => rt.includes("iOS"))
+              .flatMap(([rt, devs]) => devs.filter(d => d.isAvailable && d.name.includes("iPhone")).map(d => ({ rt, ...d })));
+            const pref = all.find(d => d.name.includes("iPhone 16")) || all.find(d => d.name.includes("iPhone 17")) || all.find(d => d.name.includes("iPhone 18")) || all[0];
+            if (!pref) process.exit(1);
+            console.error("Selected simulator:", pref.name, pref.udid, pref.rt);
+            console.log(pref.udid);
+          ')
+          echo "SIM_UDID=$SIM_UDID"
+
+          xcodebuild \
+            -workspace mobile/ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/SimDerived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+          APP_PATH="$RUNNER_TEMP/SimDerived/Build/Products/Debug-iphonesimulator/App.app"
+          test -d "$APP_PATH"
+
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+
+          echo "=== Launching com.liuyang19900520.nbagames ==="
+          LAUNCH_OUT=$(xcrun simctl launch "$SIM_UDID" com.liuyang19900520.nbagames 2>&1 || true)
+          echo "LAUNCH_OUT: $LAUNCH_OUT"
+          APP_PID=$(echo "$LAUNCH_OUT" | awk '{print $2}')
+
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/diag/sim_3s.png" || true
+          echo "Process alive at 3s? $(ps -p "$APP_PID" -o pid=,comm= || echo DEAD)"
+
+          sleep 5
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/diag/sim_8s.png" || true
+          echo "Process alive at 8s? $(ps -p "$APP_PID" -o pid=,comm= || echo DEAD)"
+
+          echo "=== Unified Simulator Logs (App / Capacitor / WebKit) ==="
+          xcrun simctl spawn "$SIM_UDID" log show --last 2m --style compact \
+            --predicate 'process == "App" OR eventMessage CONTAINS[c] "Capacitor" OR eventMessage CONTAINS[c] "nbagames" OR eventMessage CONTAINS[c] "MVBKings"' \
+            > "$RUNNER_TEMP/diag/sim_console.log" 2>&1 || true
+          tail -n 120 "$RUNNER_TEMP/diag/sim_console.log" || true
+
+          echo "=== Crash Reports ==="
+          ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -n 30 || true
+          for f in ~/Library/Logs/DiagnosticReports/*App*; do
+            [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/diag/" && head -n 80 "$f"
+          done || true
+
+      - name: Audit Final Cloud-Signed Release IPA (export only, no TestFlight upload)
+        if: ${{ inputs.audit_ipa }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          xcodebuild \
+            -workspace mobile/ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/MVBKings.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            MARKETING_VERSION="2.0.0" \
+            CURRENT_PROJECT_VERSION="999" \
+            archive
+
+          codesign --force --sign "-" \
+            --entitlements mobile/ios/App/App/App.entitlements \
+            "$RUNNER_TEMP/MVBKings.xcarchive/Products/Applications/App.app"
+
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          sed -e "s/3T7MJA53W9/${APPLE_TEAM_ID}/g" -e "s/<string>upload<\/string>/<string>export<\/string>/g" \
+            mobile/ExportOptions.plist > "$RUNNER_TEMP/ExportOptionsLocal.plist"
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MVBKings.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptionsLocal.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          rm -f "$KEY_PATH"
+
+          echo "=== Exported files ==="
+          ls -la "$RUNNER_TEMP/export"
+          cp "$RUNNER_TEMP/export/DistributionSummary.plist" "$RUNNER_TEMP/diag/" 2>/dev/null || true
+          cat "$RUNNER_TEMP/export/DistributionSummary.plist" 2>/dev/null || true
+
+          mkdir -p "$RUNNER_TEMP/ipa_unzipped"
+          unzip -q "$RUNNER_TEMP/export/"*.ipa -d "$RUNNER_TEMP/ipa_unzipped"
+          IPA_APP="$RUNNER_TEMP/ipa_unzipped/Payload/App.app"
+
+          echo "=== codesign --verify --deep --strict ==="
+          codesign --verify --deep --strict --verbose=4 "$IPA_APP" 2>&1 || echo "VERIFY_FAILED"
+
+          echo "=== Final IPA App.app signature ==="
+          codesign -dvvv "$IPA_APP" 2>&1 || true
+
+          echo "=== Final IPA App.app entitlements ==="
+          codesign -d --entitlements - --xml "$IPA_APP" 2>&1 || true
+
+          echo "=== Final IPA Frameworks signatures ==="
+          for fw in "$IPA_APP"/Frameworks/*; do
+            echo "--- $fw ---"
+            codesign -dvvv "$fw" 2>&1 | grep -E "Authority=|TeamIdentifier=|Signature=|Identifier=" || true
+          done
+
+          echo "=== Final IPA embedded.mobileprovision entitlements ==="
+          security cms -D -i "$IPA_APP/embedded.mobileprovision" | plutil -extract Entitlements xml1 -o - - || true
+
+      - name: Upload Simulator Screenshots & Diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-diagnostics
+          path: ${{ runner.temp }}/diag
+          retention-days: 3
