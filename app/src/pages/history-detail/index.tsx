@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { go } from '../../lib/hooks'
-import { money } from '../../lib/fmt'
+import { money, slateLocalDate } from '../../lib/fmt'
 import { ORDERED_SLOTS } from '../../lib/eligibility'
 import { safeBack } from '../../lib/intent'
 import { Loader } from '../../components/ui'
@@ -60,7 +60,7 @@ export default function HistoryDetailPage() {
             <>
               <View className='card' style={{ padding: '16px', marginBottom: '12px' }}>
                 <Text className='dim small' style={{ display: 'block' }}>
-                  {record.date} · {record.mode === 'solo' ? (zh ? '个人单排' : 'Solo') : record.group_name}
+                  {slateLocalDate(record.date, record.first_tipoff)} · {record.mode === 'solo' ? (zh ? '个人单排' : 'Solo') : record.group_name}
                 </Text>
                 <View className='row' style={{ alignItems: 'baseline', gap: '10px', marginTop: '6px' }}>
                   <Text className='bold num' style={{ fontSize: '34px', color: '#fff' }}>

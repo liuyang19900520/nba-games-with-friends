@@ -7,10 +7,20 @@ import { teamName, logoOf } from '../lib/teams'
 import { Img } from './ui'
 import './game.less'
 export function status(g: any) {
+  const raw = String(g.status || '').toLowerCase()
   const s = String(g.state || g.status || '').toLowerCase()
-  if (s === 'final' || s === 'post') return ['final', g.status_detail && g.status_detail !== 'Final' ? g.status_detail : t('final')]
-  if (s === 'postponed' || s === 'canceled') return ['pre', g.status_detail || s]
-  if (s === 'in' || s === 'live' || s === 'in_progress') return ['live', g.status_detail || `${t('live')} Q${g.period || ''}`]
+  const zh = getLang() === 'zh'
+  if (raw === 'postponed' || s === 'postponed') return ['pre', zh ? '延期' : 'PPD']
+  if (raw === 'canceled' || s === 'canceled') return ['pre', zh ? '取消' : 'CXL']
+  if (s === 'final' || s === 'post') {
+    const det = String(g.status_detail || '')
+    const isOt = /OT|加时/i.test(det)
+    return ['final', isOt ? det : t('final')]
+  }
+  if (s === 'in' || s === 'live' || s === 'in_progress') {
+    const det = g.status_detail || (g.period ? `${zh ? `第${g.period}节` : `Q${g.period}`} ${g.clock || ''}`.trim() : t('live'))
+    return ['live', det]
+  }
   return ['pre', localTime(g.start_time) || t('scheduled')]
 }
 

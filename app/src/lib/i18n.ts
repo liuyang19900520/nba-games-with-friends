@@ -4,7 +4,7 @@ export type Lang = 'zh' | 'en'
 const D: Record<string, [string, string]> = {
   daily5: ['每日 5 人', 'Daily 5'],
   schedule: ['赛程', 'Games'], standings: ['数据', 'Stats'], leaders: ['球员榜', 'Players'], more: ['我的', 'Me'], matchups: ['每日 5 人', 'Daily 5'],
-  today: ['今天', 'Today'], lineup: ['每日 5 人', 'Daily 5'], upcoming: ['未开始', 'Scheduled'], results: ['已结束', 'Final'], pickDate: ['日历', 'Calendar'], tomorrow: ['明天', 'Tomorrow'], localTz: ['本地时间', 'Local time'], liveNow: ['进行中', 'Live'], nGames: ['场', 'games'], noGames: ['本日没有比赛', 'No games on this day'], loading: ['加载中…', 'Loading…'],
+  today: ['今天', 'Today'], lineup: ['每日 5 人', 'Daily 5'], upcoming: ['未开始', 'Scheduled'], results: ['已结束', 'Final'], pickDate: ['日历', 'Calendar'], tomorrow: ['明天', 'Tomorrow'], localTz: ['当地时间', 'Local time'], liveNow: ['进行中', 'Live'], nGames: ['场', 'games'], noGames: ['本日没有比赛', 'No games on this day'], loading: ['加载中…', 'Loading…'],
   error: ['加载失败', 'Failed to load'], retry: ['重试', 'Retry'], empty: ['暂无数据', 'No data'],
   final: ['已结束', 'Final'], live: ['进行中', 'Live'], scheduled: ['未开始', 'Scheduled'],
   provisional: ['暂计', 'Provisional'], settled: ['已结算', 'Final'], lockLineup: ['锁阵参赛', 'Lock lineup'],

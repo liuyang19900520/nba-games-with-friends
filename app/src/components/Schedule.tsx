@@ -104,8 +104,8 @@ export default function Schedule({ initialLocalDate, legacyEtDate }: SchedulePro
       // If no games on selected date, find next upcoming game day
       if (list.length === 0 && !silent) {
         const range = localDateToEtRange(selectedDate, false)
-        const ahead = await api.gamesRange(addDays(range.to, 1), addDays(range.to, 14)).catch(() => ({ games: [] }))
-        const nextG = (ahead?.games || [])[0]
+        const ahead = await api.gamesRange(range.to, addDays(range.to, 14)).catch(() => ({ games: [] }))
+        const nextG = (ahead?.games || []).find((g: any) => localDayOfIso(g.start_time, g.date) > selectedDate)
         setNextGameDay(nextG ? localDayOfIso(nextG.start_time, nextG.date) : null)
       } else {
         setNextGameDay(null)
@@ -236,7 +236,7 @@ export default function Schedule({ initialLocalDate, legacyEtDate }: SchedulePro
                   <Text className={'sch-group-t' + (sec.key === 'live' ? ' live' : '')}>
                     {sec.key === 'live' ? '● ' : ''}{sec.title}
                   </Text>
-                  <Text className='dim small'>{zh ? '本地时间' : 'Local time'}</Text>
+                  <Text className='dim small'>{zh ? '当地时间' : 'Local time'}</Text>
                 </View>
 
                 <View className='card sch-card'>

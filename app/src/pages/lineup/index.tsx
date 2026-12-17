@@ -8,7 +8,8 @@ import { api } from '../../lib/api'
 import { getLang, useLang } from '../../lib/i18n'
 import { useTabPage, go } from '../../lib/hooks'
 import {
-  addDays, etToday, localTime, money, moneyExact, shortMd, smartLocalTipoff,
+  addDays, etToday, localTime, localToday, money, moneyExact, shortMd,
+  slateLocalDate, slateLocalShort, slateLocalSpan, smartLocalTipoff,
 } from '../../lib/fmt'
 import { teamName } from '../../lib/teams'
 import { fullName } from '../../lib/names'
@@ -40,6 +41,10 @@ import './index.less'
 
 interface DayOption {
   date: string
+  localDate: string
+  localLabel: string
+  localShort: string
+  firstStartTime: string | null
   total: number
   live: number
   pre: number
@@ -56,6 +61,7 @@ export default function Daily5Page() {
 
   const [auth, setAuth] = useState(() => loadAuthSession())
   const [todayEt, setTodayEt] = useState(() => etToday())
+  const todayLocal = localToday()
   const [groups, setGroups] = useState<any[]>([])
 
   // Determine initial room & date from URL params (Taro router OR H5 hash) or account-scoped active context
@@ -172,15 +178,16 @@ export default function Daily5Page() {
     loadBaseData(false)
   }, [])
 
-  // Build available game day options from rangeGames
+  // Build available game day options from rangeGames (keyed by canonical slate date, displayed in local time)
   const dayOptions = useMemo<DayOption[]>(() => {
-    const byDate = new Map<string, DayOption>()
+    const byDate = new Map<string, { date: string; total: number; live: number; pre: number; final: number; hasDraft: boolean; games: any[] }>()
     const draftDates = new Set(listDraftDatesForRoom(room.id ?? null))
     for (const g of rangeGames) {
       const d = String(g.date || '').slice(0, 10)
       if (!d) continue
-      const cur = byDate.get(d) || { date: d, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(d), statusTagZh: '', statusTagEn: '' }
+      const cur = byDate.get(d) || { date: d, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(d), games: [] }
       cur.total++
+      cur.games.push(g)
       const st = String(g.state || g.status || '').toLowerCase()
       if (st === 'in' || st === 'live') cur.live++
       else if (st === 'final') cur.final++
@@ -188,17 +195,54 @@ export default function Daily5Page() {
       byDate.set(d, cur)
     }
     if (gameDate && !byDate.has(gameDate)) {
-      byDate.set(gameDate, { date: gameDate, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(gameDate), statusTagZh: '无赛程', statusTagEn: 'No games' })
+      byDate.set(gameDate, { date: gameDate, total: 0, live: 0, pre: 0, final: 0, hasDraft: draftDates.has(gameDate), games: [] })
     }
     return Array.from(byDate.values())
       .sort((a, b) => a.date.localeCompare(b.date))
       .map((item) => {
-        if (item.live > 0) return { ...item, statusTagZh: '进行中', statusTagEn: 'Live' }
-        if (item.pre > 0) return { ...item, statusTagZh: '可选', statusTagEn: 'Open' }
-        if (item.final > 0) return { ...item, statusTagZh: '已完赛', statusTagEn: 'Final' }
-        return { ...item, statusTagZh: '无赛程', statusTagEn: 'Off' }
+        const sp = slateLocalSpan(item.date, item.games)
+        const localDate = sp.primary
+        const localLabel = sp.spansTwoDays ? `${sp.min} ~ ${shortMd(sp.max)}` : sp.primary
+        const localShort = sp.spansTwoDays ? `${shortMd(sp.min)}–${shortMd(sp.max)}` : shortMd(sp.primary)
+        const base = {
+          date: item.date,
+          localDate,
+          localLabel,
+          localShort,
+          firstStartTime: sp.firstStartTime,
+          total: item.total,
+          live: item.live,
+          pre: item.pre,
+          final: item.final,
+          hasDraft: item.hasDraft,
+        }
+        if (item.live > 0) return { ...base, statusTagZh: '进行中', statusTagEn: 'Live' }
+        if (item.pre > 0) return { ...base, statusTagZh: '可选', statusTagEn: 'Open' }
+        if (item.final > 0) return { ...base, statusTagZh: '已完赛', statusTagEn: 'Final' }
+        return { ...base, statusTagZh: '无赛程', statusTagEn: 'Off' }
       })
   }, [rangeGames, room.id, gameDate])
+
+  const currentSlateSpan = useMemo(() => {
+    const gamesHint = dayGames.length
+      ? dayGames
+      : rangeGames.filter((g) => String(g.date || '').slice(0, 10) === gameDate)
+    return slateLocalSpan(gameDate, gamesHint)
+  }, [gameDate, dayGames, rangeGames])
+  const currentSlateLocalDate = currentSlateSpan.primary
+  const currentSlateShort = currentSlateSpan.spansTwoDays
+    ? `${shortMd(currentSlateSpan.min)}–${shortMd(currentSlateSpan.max)}`
+    : shortMd(currentSlateLocalDate)
+
+  const localShortOfSlate = useCallback((etDate: string) => {
+    const opt = dayOptions.find((x) => x.date === etDate)
+    return opt ? opt.localShort : slateLocalShort(etDate)
+  }, [dayOptions])
+
+  const localDateOfSlate = useCallback((etDate: string) => {
+    const opt = dayOptions.find((x) => x.date === etDate)
+    return opt ? opt.localDate : slateLocalDate(etDate)
+  }, [dayOptions])
 
   // Load room + date context atomically with reqSeq guard
   const fetchRoomDateContext = async (targetRoom: RoomState, targetDate: string, opts?: { silent?: boolean; currentAuth?: any }) => {
@@ -501,7 +545,7 @@ export default function Daily5Page() {
   const shouldPoll = !isFinal && !!auth?.access_token && (
     settlementStatus === 'live' ||
     settlementStatus === 'missing_stats' ||
-    (isMyLocked && gameDate === todayEt)
+    (isMyLocked && (gameDate === todayEt || currentSlateLocalDate === todayLocal))
   )
 
   useEffect(() => {
@@ -650,8 +694,8 @@ export default function Daily5Page() {
         action: 'lock_lineup',
         roomId: room.id ?? null,
         gameDate,
-        reasonZh: `登录后回到「${rName}」${shortMd(gameDate)}，刚选的 5 人会保留`,
-        reasonEn: `Sign in to return to ${rName} (${shortMd(gameDate)}). Your 5 picks are preserved.`,
+        reasonZh: `登录后回到「${rName}」${currentSlateShort}，刚选的 5 人会保留`,
+        reasonEn: `Sign in to return to ${rName} (${currentSlateShort}). Your 5 picks are preserved.`,
         returnUrl: `/pages/lineup/index?roomId=${room.id ?? 'solo'}&gameDate=${encodeURIComponent(gameDate)}`,
       })
       return
@@ -714,8 +758,8 @@ export default function Daily5Page() {
     Taro.showModal({
       title: zh ? '清空本局草稿？' : 'Clear draft?',
       content: zh
-        ? `仅清空「${rName} · ${shortMd(gameDate)}」的未锁定名单，不影响其他房间或比赛日。`
-        : `Clear unlocked draft for ${rName} (${shortMd(gameDate)}) only?`,
+        ? `仅清空「${rName} · ${currentSlateShort}」的未锁定名单，不影响其他房间或比赛日。`
+        : `Clear unlocked draft for ${rName} (${currentSlateShort}) only?`,
       confirmText: zh ? '清空' : 'Clear',
       confirmColor: '#F87171',
       success: (r) => {
@@ -874,8 +918,8 @@ export default function Daily5Page() {
         }
       }
     }
-    return earliestIso ? smartLocalTipoff(earliestIso, gameDate) : ''
-  }, [myEntry, gameDate])
+    return earliestIso ? smartLocalTipoff(earliestIso, currentSlateLocalDate) : ''
+  }, [myEntry, currentSlateLocalDate])
 
   // Status badge text in header Row 2
   const headerStatus = useMemo(() => {
@@ -898,7 +942,7 @@ export default function Daily5Page() {
     if (!it) return <Text className='d5-slot-val dim'>—</Text>
     const b = it.box
     if (b?.box_readiness === 'missing_stats') return <Text className='d5-slot-val warn'>{zh ? '待统计' : 'TBD'}</Text>
-    if (b?.game_state === 'pre') return <Text className='d5-slot-val dim'>{smartLocalTipoff(b.start_time, gameDate) || (zh ? '未开赛' : 'Pre')}</Text>
+    if (b?.game_state === 'pre') return <Text className='d5-slot-val dim'>{smartLocalTipoff(b.start_time, currentSlateLocalDate) || (zh ? '未开赛' : 'Pre')}</Text>
     if (b?.dnp) return <Text className='d5-slot-val dim'>{zh ? '未出场 · 0' : 'DNP · 0'}</Text>
     const val = Number(it.score?.total || 0).toFixed(1)
     return <Text className={'d5-slot-val score' + (b?.game_state === 'in' ? ' live' : '')}>{val}</Text>
@@ -930,7 +974,7 @@ export default function Daily5Page() {
 
         <View className='d5-top-r2'>
           <View className='d5-date-trigger' onClick={() => setDateSheetOpen(true)}>
-            <Text>{gameDate ? (zh ? `${shortMd(gameDate)} 比赛日` : `Slate ${shortMd(gameDate)}`) : (zh ? '选择比赛日' : 'Select Date')} ▾</Text>
+            <Text>{gameDate ? (zh ? `${currentSlateShort} 比赛日` : `Slate ${currentSlateShort}`) : (zh ? '选择比赛日' : 'Select Date')} ▾</Text>
           </View>
           <Text className={'d5-state-badge ' + headerStatus.cls}>{headerStatus.text}</Text>
         </View>
@@ -1169,8 +1213,8 @@ export default function Daily5Page() {
                         : (zh ? '已选满 5 人' : '5 / 5 selected')}
                       {validation.earliestTipoffIso
                         ? (zh
-                          ? ` · 最早开球 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)}`
-                          : ` · First tip ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)}`)
+                          ? ` · 最早开球 ${smartLocalTipoff(validation.earliestTipoffIso, currentSlateLocalDate)}`
+                          : ` · First tip ${smartLocalTipoff(validation.earliestTipoffIso, currentSlateLocalDate)}`)
                         : ''}
                     </Text>
                   </>
@@ -1292,8 +1336,8 @@ export default function Daily5Page() {
                     {!auth?.access_token
                       ? (zh ? '本机草稿，尚未参赛' : 'Local draft · not entered yet')
                       : (zh
-                        ? `${roomDisplayName} · ${shortMd(gameDate)}${validation.earliestTipoffIso ? ` · 最早 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} 开赛，之后不能整队解锁` : ''}`
-                        : `${roomDisplayName} · ${shortMd(gameDate)} · Locks at first tip-off`)}
+                        ? `${roomDisplayName} · ${currentSlateShort}${validation.earliestTipoffIso ? ` · 最早 ${smartLocalTipoff(validation.earliestTipoffIso, currentSlateLocalDate)} 开赛，之后不能整队解锁` : ''}`
+                        : `${roomDisplayName} · ${currentSlateShort} · Locks at first tip-off`)}
                   </Text>
                   <View className={'btn lg primary d5-cta' + (locking ? ' disabled' : '')} onClick={handlePrimaryLockTap}>
                     <Text>
@@ -1339,7 +1383,7 @@ export default function Daily5Page() {
                 <Text className='d5-big'>{zh ? '已锁阵 ✓' : 'Locked ✓'}</Text>
                 <Text className='d5-subtitle'>
                   {validation.earliestTipoffIso
-                    ? (zh ? `首场 ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} · 本地时间` : `First tip ${smartLocalTipoff(validation.earliestTipoffIso, gameDate)} · Local`)
+                    ? (zh ? `首场 ${smartLocalTipoff(validation.earliestTipoffIso, currentSlateLocalDate)} · 当地时间` : `First tip ${smartLocalTipoff(validation.earliestTipoffIso, currentSlateLocalDate)} · Local`)
                     : (zh ? '等待比赛开球' : 'Waiting for tip-off')}
                 </Text>
               </View>
@@ -1384,7 +1428,7 @@ export default function Daily5Page() {
                       </View>
                       <View className='d5-slot-right'>
                         <Text className='d5-slot-val dim'>
-                          {smartLocalTipoff(it?.box?.start_time || gInfo?.startTime, gameDate) || (zh ? '未开赛' : 'Pre')}
+                          {smartLocalTipoff(it?.box?.start_time || gInfo?.startTime, currentSlateLocalDate) || (zh ? '未开赛' : 'Pre')}
                         </Text>
                       </View>
                     </View>
@@ -1613,7 +1657,7 @@ export default function Daily5Page() {
               {/* Single Primary CTA: Next Game Day (same room!) */}
               {nextPlayableDay ? (
                 <View className='btn lg primary d5-cta' onClick={() => setGameDate(nextPlayableDay)}>
-                  <Text>{zh ? `选下一比赛日 (${shortMd(nextPlayableDay)})` : `Next Game Day (${shortMd(nextPlayableDay)})`}</Text>
+                  <Text>{zh ? `选下一比赛日 (${localShortOfSlate(nextPlayableDay)})` : `Next Game Day (${localShortOfSlate(nextPlayableDay)})`}</Text>
                 </View>
               ) : (
                 <View className='btn lg secondary d5-cta' onClick={() => go('/pages/history/index')}>
@@ -1653,7 +1697,7 @@ export default function Daily5Page() {
               <View className='row' style={{ gap: '10px' }}>
                 {nextPlayableDay && (
                   <View className='btn lg primary flex1' onClick={() => setGameDate(nextPlayableDay)}>
-                    <Text>{zh ? `选下一比赛日 (${shortMd(nextPlayableDay)})` : `Next Day (${shortMd(nextPlayableDay)})`}</Text>
+                    <Text>{zh ? `选下一比赛日 (${localShortOfSlate(nextPlayableDay)})` : `Next Day (${localShortOfSlate(nextPlayableDay)})`}</Text>
                   </View>
                 )}
                 {room.id && lockedEntries.length > 0 && (
@@ -1669,17 +1713,17 @@ export default function Daily5Page() {
           {viewMode === 'offseason' && (
             <View className='card' style={{ padding: '24px 16px', textAlign: 'center' }}>
               <Text className='bold' style={{ fontSize: '16px', color: '#fff', display: 'block' }}>
-                {zh ? `${shortMd(gameDate)} 暂无 NBA 比赛` : `No NBA Games on ${shortMd(gameDate)}`}
+                {zh ? `${currentSlateShort} 暂无 NBA 比赛` : `No NBA Games on ${currentSlateShort}`}
               </Text>
               <Text className='dim small' style={{ display: 'block', margin: '8px 0 16px' }}>
                 {nextPlayableDay
-                  ? (zh ? `最近可选比赛日：${nextPlayableDay}` : `Next playable slate: ${nextPlayableDay}`)
+                  ? (zh ? `最近可选比赛日：${localDateOfSlate(nextPlayableDay)}` : `Next playable slate: ${localDateOfSlate(nextPlayableDay)}`)
                   : (zh ? '近 14 天赛程待公布' : 'Upcoming schedule TBD')}
               </Text>
               <View className='row' style={{ gap: '10px', justifyContent: 'center' }}>
                 {nextPlayableDay ? (
                   <View className='btn primary' onClick={() => setGameDate(nextPlayableDay)}>
-                    <Text>{zh ? `切到 ${shortMd(nextPlayableDay)}` : `Go to ${shortMd(nextPlayableDay)}`}</Text>
+                    <Text>{zh ? `切到 ${localShortOfSlate(nextPlayableDay)}` : `Go to ${localShortOfSlate(nextPlayableDay)}`}</Text>
                   </View>
                 ) : (
                   <View className='btn primary' onClick={() => Taro.redirectTo({ url: '/pages/index/index' })}>
@@ -1716,7 +1760,7 @@ export default function Daily5Page() {
         <View className='sheet-mask' onClick={() => setDateSheetOpen(false)}>
           <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
             <View className='sheet-head'>
-              <Text className='sheet-title'>{zh ? '选择比赛日 (美东赛程日)' : 'Select Game Day (ET)'}</Text>
+              <Text className='sheet-title'>{zh ? '选择比赛日（当地时间）' : 'Select Game Day (Local)'}</Text>
               <Text className='sheet-close' onClick={() => setDateSheetOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
             </View>
             <ScrollView scrollY style={{ maxHeight: '52vh' }}>
@@ -1734,10 +1778,12 @@ export default function Daily5Page() {
                   >
                     <View>
                       <Text style={{ color: '#fff', fontWeight: 600, fontSize: '14px' }}>
-                        {d.date} {d.date === todayEt ? (zh ? '· 今日' : '· Today') : ''}
+                        {d.localLabel} {d.localDate === todayLocal ? (zh ? '· 今天' : '· Today') : ''}
                       </Text>
                       <Text className='dim small' style={{ display: 'block' }}>
-                        {d.total > 0 ? (zh ? `${d.total} 场比赛` : `${d.total} games`) : (zh ? '无赛程' : 'No games')}
+                        {d.total > 0
+                          ? (zh ? `${d.total} 场比赛${d.firstStartTime ? ` · ${localTime(d.firstStartTime)} 起` : ''}` : `${d.total} games${d.firstStartTime ? ` · from ${localTime(d.firstStartTime)}` : ''}`)
+                          : (zh ? '无赛程' : 'No games')}
                         {d.hasDraft ? (zh ? ' · 有草稿' : ' · Draft') : ''}
                       </Text>
                     </View>
@@ -1903,7 +1949,7 @@ export default function Daily5Page() {
         <View className='sheet-mask' onClick={() => setFullBoardOpen(false)}>
           <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
             <View className='sheet-head'>
-              <Text className='sheet-title'>{roomDisplayName} · {shortMd(gameDate)} {zh ? '榜单' : 'Board'}</Text>
+              <Text className='sheet-title'>{roomDisplayName} · {currentSlateShort} {zh ? '榜单' : 'Board'}</Text>
               <Text className='sheet-close' onClick={() => setFullBoardOpen(false)}>{zh ? '关闭' : 'Close'}</Text>
             </View>
             <ScrollView scrollY style={{ maxHeight: '56vh' }}>

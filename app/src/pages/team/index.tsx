@@ -7,7 +7,7 @@ import { api } from '../../lib/api'
 import { t, getLang, useLang } from '../../lib/i18n'
 import { useFetch, go } from '../../lib/hooks'
 import { teamName, teamColor, logoOf, headshotOf } from '../../lib/teams'
-import { localDateTime, money, num, stat } from '../../lib/fmt'
+import { localDateTime, money, num, slateLocalDate, stat } from '../../lib/fmt'
 import { autoCols, label } from '../../lib/stats'
 import { tableName, dupeLastNames } from '../../lib/names'
 import { safeBack } from '../../lib/intent'
@@ -138,15 +138,28 @@ export default function TeamPage() {
           <View className='pad'>
             <Loader empty={!schedule.length}>
               <View className='card'>
-                {schedule.map((g: any) => (
-                  <View key={g.id} className='sch' onClick={() => go(`/pages/game/index?id=${g.id}`)}>
-                    <Text className='dim sch-d'>{localDateTime(g.start_time) || g.date}</Text>
-                    <Text className='dim sch-ha'>{g.home_away === 'home' ? 'vs' : '@'}</Text>
-                    <Img src={logoOf(g.opponent)} size={20} round={false} />
-                    <Text className='flex1 ell'>{teamName(g.opponent)}</Text>
-                    {g.result ? <Text className={g.result === 'W' ? 'win' : 'loss'}>{g.result} {g.team_score}-{g.opp_score}</Text> : <Text className='dim'>{g.status_detail || ''}</Text>}
-                  </View>
-                ))}
+                {schedule.map((g: any) => {
+                  const st = String(g.state || g.status || '').toLowerCase()
+                  const raw = String(g.status || '').toLowerCase()
+                  const rightTxt = raw === 'postponed' || st === 'postponed'
+                    ? (zh ? '延期' : 'PPD')
+                    : raw === 'canceled' || st === 'canceled'
+                      ? (zh ? '取消' : 'CXL')
+                      : st === 'in' || st === 'live' || st === 'in_progress'
+                        ? (g.status_detail || (zh ? '进行中' : 'Live'))
+                        : st === 'final' || st === 'post'
+                          ? (zh ? '已结束' : 'Final')
+                          : (zh ? '未开始' : 'Scheduled')
+                  return (
+                    <View key={g.id} className='sch' onClick={() => go(`/pages/game/index?id=${g.id}`)}>
+                      <Text className='dim sch-d'>{localDateTime(g.start_time) || slateLocalDate(g.date)}</Text>
+                      <Text className='dim sch-ha'>{g.home_away === 'home' ? 'vs' : '@'}</Text>
+                      <Img src={logoOf(g.opponent)} size={20} round={false} />
+                      <Text className='flex1 ell'>{teamName(g.opponent)}</Text>
+                      {g.result ? <Text className={g.result === 'W' ? 'win' : 'loss'}>{g.result} {g.team_score}-{g.opp_score}</Text> : <Text className='dim'>{rightTxt}</Text>}
+                    </View>
+                  )
+                })}
               </View>
             </Loader>
           </View>

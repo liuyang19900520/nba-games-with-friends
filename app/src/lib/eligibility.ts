@@ -1,7 +1,7 @@
 // Unified Player Eligibility, Lineup Validation, Budget Analysis, and Smart Fill Engine.
 // Guarantees frontend constraints match backend PUT /api/v1/lineups validation 100%.
 import { getLang } from './i18n'
-import { moneyExact, smartLocalTipoff } from './fmt'
+import { moneyExact, slateLocalDate, smartLocalTipoff } from './fmt'
 import { teamName } from './teams'
 import { fullName } from './names'
 import type { Slot } from './scoring'
@@ -66,7 +66,7 @@ export function getPlayerGameInfo(player: any, dayGames: any[], gameDate: string
 
   const zh = getLang() === 'zh'
   const oppTxt = opponent ? `${zh ? '对 ' : isHome ? 'vs ' : '@ '}${teamName(opponent)}` : ''
-  const tipoffLabel = smartLocalTipoff(game.start_time, gameDate)
+  const tipoffLabel = smartLocalTipoff(game.start_time, slateLocalDate(gameDate, dayGames))
   return {
     status: isCanceled ? 'canceled' : isStarted ? 'started' : 'eligible',
     game,

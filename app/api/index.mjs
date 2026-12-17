@@ -875,7 +875,7 @@ var HupuProvider = class {
           homeAbbr: abbr2,
           state,
           status: state === "final" ? "final" : state === "in" ? "live" : "scheduled",
-          statusDetail: statusTxt || (state === "final" ? "Final" : "Scheduled"),
+          statusDetail: state === "pre" ? "\u672A\u5F00\u59CB" : statusTxt || (state === "final" ? "\u5DF2\u7ED3\u675F" : "\u8FDB\u884C\u4E2D"),
           awayScore: Number.isFinite(score1) ? score1 : 0,
           homeScore: Number.isFinite(score2) ? score2 : 0
         });
@@ -2386,7 +2386,7 @@ async function playerDetail(r, id) {
 }
 async function loadGameLog(id, season, stype) {
   return q(`
-    SELECT g.id AS game_id, g.game_date AS date,
+    SELECT g.id AS game_id, g.game_date AS date, g.start_time,
       CASE WHEN g.home_team_id=s.team_id THEN 'home' ELSE 'away' END AS home_away,
       CASE WHEN g.home_team_id=s.team_id THEN ${TEAM_BRIEF("a")} ELSE ${TEAM_BRIEF("h")} END AS opponent,
       CASE WHEN g.state='final' THEN (CASE WHEN (g.home_team_id=s.team_id AND g.home_score > g.away_score) OR (g.away_team_id=s.team_id AND g.away_score > g.home_score) THEN 'W' ELSE 'L' END) END AS result,
@@ -2874,6 +2874,7 @@ async function adminSyncStatus(req) {
   `);
   const upcoming = await q(`
     SELECT game_date::text AS date,
+           MIN(start_time) AS first_tipoff,
            count(*)::int AS total,
            count(*) FILTER (WHERE status = 'scheduled')::int AS scheduled,
            count(*) FILTER (WHERE status = 'final')::int AS final
@@ -2991,8 +2992,13 @@ async function getGroupDetail(req, id) {
      ORDER BY gm.joined_at ASC`,
     [id, date]
   );
+  const [slateMeta] = await q(
+    `SELECT MIN(start_time) AS first_tipoff FROM public.games WHERE game_date = $1::date`,
+    [date]
+  );
   return json(200, {
     date,
+    first_tipoff: slateMeta?.first_tipoff ?? null,
     group: {
       id: g.id,
       name: g.name,
@@ -3246,7 +3252,8 @@ async function getHistory(req) {
     SELECT r.id, r.lineup_id, r.game_date::text AS date, r.group_id,
       COALESCE(g.name, r.group_name) AS group_name,
       r.status, r.score, r.rank, r.total_entries, r.slots_snapshot, r.settled_at, r.updated_at,
-      l.total_salary, l.locked
+      l.total_salary, l.locked,
+      (SELECT MIN(gm.start_time) FROM public.games gm WHERE gm.game_date = r.game_date) AS first_tipoff
     FROM public.lineup_results r
     JOIN public.lineups l ON l.id = r.lineup_id
     LEFT JOIN public.groups g ON g.id = r.group_id
@@ -3258,6 +3265,7 @@ async function getHistory(req) {
     id: Number(r.id),
     lineup_id: Number(r.lineup_id),
     date: r.date,
+    first_tipoff: r.first_tipoff ?? null,
     mode: r.group_id ? "room" : "solo",
     group_id: r.group_id ? Number(r.group_id) : null,
     group_name: r.group_id ? r.group_name || "\u597D\u53CB\u623F\u95F4" : "\u4E2A\u4EBA\u5355\u6392",
@@ -3641,8 +3649,13 @@ async function getMatchups(req) {
     role: m.role,
     has_lineup: ranked.some((e) => e.user_id === m.user_id && e.locked)
   })) : [];
+  const [slateMeta] = await q(
+    `SELECT MIN(start_time) AS first_tipoff FROM public.games WHERE game_date = $1::date`,
+    [date]
+  );
   return json(200, {
     date,
+    first_tipoff: slateMeta?.first_tipoff ?? null,
     group,
     salary_cap: group ? Number(group.salary_cap) : DEFAULT_SALARY_CAP,
     rules: group?.rules || null,

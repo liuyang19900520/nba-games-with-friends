@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { go } from '../../lib/hooks'
-import { etToday, money } from '../../lib/fmt'
+import { etToday, money, slateLocalDate } from '../../lib/fmt'
 import { formatRuleFormula } from '../../lib/scoring'
 import { normalizeRules } from '../../lib/fantasy'
 import { loadAuthSession } from '../../lib/supabaseAuth'
@@ -189,7 +189,7 @@ export default function RoomDetailPage() {
 
               {/* Members List */}
               <Text className='dim small bold' style={{ display: 'block', margin: '14px 2px 6px' }}>
-                {zh ? `成员与本日锁阵情况 (${date})` : `Members (${date})`}
+                {zh ? `成员与本日锁阵情况 (${slateLocalDate(date, data?.first_tipoff)})` : `Members (${slateLocalDate(date, data?.first_tipoff)})`}
               </Text>
               <View className='card kv' style={{ marginBottom: '18px' }}>
                 {members.map((m) => (

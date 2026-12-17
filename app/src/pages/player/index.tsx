@@ -10,7 +10,7 @@ import { api } from '../../lib/api'
 import { t, getLang, useLang } from '../../lib/i18n'
 import { useFetch, go } from '../../lib/hooks'
 import { teamName, teamColor, logoOf, headshotOf } from '../../lib/teams'
-import { money, moneyExact, shortMd, stat } from '../../lib/fmt'
+import { localDayOfIso, localToday, money, moneyExact, shortMd, slateLocalDate, slateLocalShort, smartLocalTipoff, stat } from '../../lib/fmt'
 import { autoCols, label } from '../../lib/stats'
 import { fullName } from '../../lib/names'
 import { calcFantasyScore } from '../../lib/fantasy'
@@ -177,7 +177,7 @@ export default function PlayerPage() {
       const next = { ...curSlots, [slotKey]: slimPlayer(pWithStats) }
       saveScopedDraft(targetRoomId, targetGameDate, next)
       setAddSheetOpen(false)
-      setAddedBanner(zh ? `已加入「${targetRoomName} · ${shortMd(targetGameDate)}」${slotLabel(slotKey, 'zh')}` : `Added to ${targetRoomName} (${slotKey})`)
+      setAddedBanner(zh ? `已加入「${targetRoomName} · ${slateLocalShort(targetGameDate, dayGames)}」${slotLabel(slotKey, 'zh')}` : `Added to ${targetRoomName} (${slotKey})`)
     }
 
     if (oldPlayer) {
@@ -248,7 +248,7 @@ export default function PlayerPage() {
               <View className='th-i'><Text className='th-v'>{(zh && p.position_zh) || p.position || '-'}</Text><Text className='th-l'>#{p.jersey ?? '-'}</Text></View>
               <View className='th-i'><Text className='th-v'>{p.salary ? money(p.salary) : '-'}</Text><Text className='th-l'>{t('salary')}</Text></View>
               <View className='th-i'><Text className='th-v'>{p.age ?? '-'}</Text><Text className='th-l'>{t('age')}</Text></View>
-              <View className='th-i'><Text className='th-v'>{gInfo?.tipoffLabel || '-'}</Text><Text className='th-l'>{zh ? '下场开球' : 'Next Tip'}</Text></View>
+              <View className='th-i'><Text className='th-v'>{gInfo?.startTime ? smartLocalTipoff(gInfo.startTime, localToday()) : (gInfo?.tipoffLabel || '-')}</Text><Text className='th-l'>{zh ? '下场开球' : 'Next Tip'}</Text></View>
             </View>
             {inj && (
               <View className='ph-inj'>
@@ -319,7 +319,7 @@ export default function PlayerPage() {
                   ...(showSimCol ? ['fantasy'] : []),
                   ...autoCols(games, ['min', 'pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'fgm', 'fga', 'fg3m', 'fg3a', 'plus_minus']),
                 ]))}
-                first={(g) => <Text className='small'>{String(g.date || '').slice(5)} {g.home_away === 'home' ? 'vs' : '@'} {teamName(g.opponent) || g.opp}</Text>}
+                first={(g) => <Text className='small'>{shortMd(localDayOfIso(g.start_time, slateLocalDate(g.date)))} {g.home_away === 'home' ? 'vs' : '@'} {teamName(g.opponent) || g.opp}</Text>}
               />
             </Loader>
           </View>
@@ -379,7 +379,7 @@ export default function PlayerPage() {
         <View className='sheet-mask' onClick={() => setAddSheetOpen(false)}>
           <View className='sheet-box' onClick={(e) => e.stopPropagation()}>
             <View className='sheet-head'>
-              <Text className='sheet-title'>{zh ? `加入「${targetRoomName}」(${shortMd(targetGameDate)})` : `Add to ${targetRoomName}`}</Text>
+              <Text className='sheet-title'>{zh ? `加入「${targetRoomName}」(${slateLocalShort(targetGameDate, dayGames)})` : `Add to ${targetRoomName}`}</Text>
               <Text className='sheet-close' onClick={() => setAddSheetOpen(false)}>{zh ? '取消' : 'Cancel'}</Text>
             </View>
             <View className='card kv'>

@@ -7,7 +7,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
-import { shortMd, smartLocalTipoff } from '../../lib/fmt'
+import { slateLocalDate, slateLocalShort, smartLocalTipoff } from '../../lib/fmt'
 import { fullName, tableName } from '../../lib/names'
 import { ORDERED_SLOTS, slotLabel } from '../../lib/eligibility'
 import { safeBack } from '../../lib/intent'
@@ -59,6 +59,20 @@ export default function H2HPage() {
   const opponents = entries.filter((e) => !e.is_me && e.locked)
   const oppEntry = opponents.find((e) => String(e.user_id) === oppId) || opponents[0] || null
 
+  const slateGamesHint = useMemo(() => {
+    const games: Array<{ start_time?: string | null }> = []
+    if (data?.first_tipoff) games.push({ start_time: data.first_tipoff })
+    for (const e of entries) {
+      for (const s of ORDERED_SLOTS) {
+        const st = e?.slot_items?.[s.key]?.box?.start_time
+        if (st) games.push({ start_time: st })
+      }
+    }
+    return games.length ? games : null
+  }, [data?.first_tipoff, entries])
+  const localSlateDate = useMemo(() => slateLocalDate(gameDate, slateGamesHint), [gameDate, slateGamesHint])
+  const localSlateLabel = useMemo(() => slateLocalShort(gameDate, slateGamesHint), [gameDate, slateGamesHint])
+
   const statusText = useMemo(() => {
     const st = data?.settlement_status
     if (data?.is_final) return zh ? '已结算' : 'Final'
@@ -99,7 +113,7 @@ export default function H2HPage() {
     if (!item) return '—'
     const b = item.box
     if (b?.box_readiness === 'missing_stats') return zh ? '待统计' : 'TBD'
-    if (b?.game_state === 'pre') return smartLocalTipoff(b.start_time, gameDate) || (zh ? '未开赛' : 'Pre')
+    if (b?.game_state === 'pre') return smartLocalTipoff(b.start_time, localSlateDate) || (zh ? '未开赛' : 'Pre')
     if (b?.dnp) return zh ? '未出场' : 'DNP'
     return Number(item.score?.total || 0).toFixed(1)
   }
@@ -129,7 +143,7 @@ export default function H2HPage() {
             /* Spectator mode: user has not locked a lineup -> show opponent's public single-team view */
             <View>
               <View className='h2h-meta'>
-                <Text className='dim small'>{data?.group?.name} · {shortMd(gameDate)}</Text>
+                <Text className='dim small'>{data?.group?.name} · {localSlateLabel}</Text>
                 <Text className='blue small bold'>{statusText}</Text>
               </View>
               <View className='card' style={{ padding: '12px 14px', marginBottom: '12px' }}>
@@ -160,7 +174,7 @@ export default function H2HPage() {
             /* Full 5v5 Head-to-Head Duel */
             <View>
               <View className='h2h-meta'>
-                <Text className='dim small'>{data?.group?.name} · {shortMd(gameDate)}</Text>
+                <Text className='dim small'>{data?.group?.name} · {localSlateLabel}</Text>
                 <Text className='blue small bold'>{statusText}</Text>
               </View>
 

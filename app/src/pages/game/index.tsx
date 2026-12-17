@@ -9,7 +9,7 @@ import { api } from '../../lib/api'
 import { t, getLang, useLang } from '../../lib/i18n'
 import { useFetch, go } from '../../lib/hooks'
 import { teamName, logoOf, teamColor } from '../../lib/teams'
-import { localDateTime, num } from '../../lib/fmt'
+import { localDateTime, localDateTimeFull, localDayOfIso, num, shortMd, slateLocalDate } from '../../lib/fmt'
 import { autoCols, seasonTypeLabel, label } from '../../lib/stats'
 import { status } from '../../components/game'
 import { fullName, tableName, dupeLastNames } from '../../lib/names'
@@ -98,11 +98,13 @@ export default function GamePage() {
     }
 
     if (activeCtx?.gameDate && activeCtx.gameDate !== gDate) {
+      const targetLocal = shortMd(localDayOfIso(g.start_time, slateLocalDate(gDate)))
+      const prevLocal = shortMd(slateLocalDate(activeCtx.gameDate))
       Taro.showModal({
         title: zh ? '切换比赛日选人' : 'Switch Game Day',
         content: zh
-          ? `本场属于 ${gDate} 比赛日，将为「${roomName} · ${gDate}」选人（不影响 ${activeCtx.gameDate} 的草稿）。`
-          : `This game is on ${gDate}. Pick players for ${roomName} (${gDate})?`,
+          ? `本场属于 ${targetLocal} 比赛日，将为「${roomName} · ${targetLocal}」选人（不影响 ${prevLocal} 的草稿）。`
+          : `This game is on ${targetLocal}. Pick players for ${roomName} (${targetLocal})?`,
         confirmText: zh ? '继续选人' : 'Continue',
         cancelText: zh ? '取消' : 'Cancel',
         success: (r) => { if (r.confirm) openPickerNow() },
@@ -180,7 +182,7 @@ function Header({ g }: { g: any }) {
         </View>
         <Text className='gh-s num'>{k === 'pre' ? '' : as}</Text>
         <View className='gh-mid'>
-          <Text className={'g-st ' + k}>{g.status_detail || txt}</Text>
+          <Text className={'g-st ' + k}>{k === 'live' ? (g.status_detail || txt) : txt}</Text>
           {k === 'live' && g.clock && <Text className='orange small num'>{g.clock}</Text>}
         </View>
         <Text className='gh-s num'>{k === 'pre' ? '' : hs}</Text>
@@ -357,15 +359,20 @@ function Info({ d }: { d: any }) {
   const officials: any[] = g.officials || []
   const injuries: any[] = d.injuries || []
   const zh = getLang() === 'zh'
+  const [k, statusTxt] = status(g)
+  const cleanStatus = k === 'pre'
+    ? (String(g.status || '').toLowerCase() === 'postponed' ? (zh ? '延期' : 'Postponed') : String(g.status || '').toLowerCase() === 'canceled' ? (zh ? '取消' : 'Canceled') : (zh ? '未开始' : 'Scheduled'))
+    : k === 'live'
+      ? (g.status_detail || statusTxt)
+      : statusTxt
   return (
     <View>
       <Section title={t('info')}>
         <KV items={[
-          [zh ? '本地开球' : 'Local Tip-off', localDateTime(g.start_time)],
-          [zh ? '美东比赛日' : 'Game Date (ET)', g.date],
+          [zh ? '开球时间（当地）' : 'Tip-off (Local)', localDateTimeFull(g.start_time) || slateLocalDate(g.date)],
           [t('venue'), g.venue && [g.venue.name, g.venue.city, g.venue.state].filter(Boolean).join(', ')],
           [t('attendance'), g.attendance],
-          [zh ? '状态' : 'Status', g.status_detail || g.status],
+          [zh ? '状态' : 'Status', cleanStatus],
           [zh ? '系列赛' : 'Series', (g.season_series || []).map((s: any) => s.summary).join(' / ')],
         ]} />
       </Section>

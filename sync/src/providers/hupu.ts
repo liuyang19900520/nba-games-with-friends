@@ -172,7 +172,7 @@ export class HupuProvider implements DataProvider {
           homeAbbr: abbr2,
           state,
           status: state === "final" ? "final" : state === "in" ? "live" : "scheduled",
-          statusDetail: statusTxt || (state === "final" ? "Final" : "Scheduled"),
+          statusDetail: state === "pre" ? "未开始" : (statusTxt || (state === "final" ? "已结束" : "进行中")),
           awayScore: Number.isFinite(score1) ? score1 : 0,
           homeScore: Number.isFinite(score2) ? score2 : 0,
         });

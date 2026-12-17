@@ -11,6 +11,7 @@ import {
 } from '../../lib/supabaseAuth'
 import { cleanupOnSignOut } from '../../lib/sessionStore'
 import { openLoginWithIntent, safeBack } from '../../lib/intent'
+import { localTimeZoneLabel } from '../../lib/fmt'
 
 const PREF_KEY = 'user:profile:v2'
 
@@ -19,7 +20,7 @@ function readPref() {
 }
 
 function safeTimeZone() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai' } catch (_) { return 'Asia/Shanghai' }
+  return localTimeZoneLabel()
 }
 
 export default function SettingsPage() {

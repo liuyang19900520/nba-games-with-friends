@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { getLang, useLang } from '../../lib/i18n'
 import { useFetch, go } from '../../lib/hooks'
-import { money, moneyExact, shortMd, stat } from '../../lib/fmt'
+import { money, moneyExact, slateLocalShort, stat } from '../../lib/fmt'
 import { headshotOf, teamName } from '../../lib/teams'
 import { fullName } from '../../lib/names'
 import { Slot } from '../../lib/scoring'
@@ -376,7 +376,7 @@ export default function PickerPage() {
                 : `${zh ? '超' : 'Over'} ${moneyExact(Math.abs(availableForSlot))}`}
             </Text>
             <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-              {ctx.roomName} · {shortMd(gameDate)}
+              {ctx.roomName} · {slateLocalShort(gameDate, dayGames)}
               {otherEmptyCount > 0 ? (zh ? ` · 另留 ${otherEmptyCount} 位` : ` · ${otherEmptyCount} more open`) : ''}
             </Text>
           </View>

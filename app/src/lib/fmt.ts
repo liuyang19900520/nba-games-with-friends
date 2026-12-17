@@ -86,16 +86,154 @@ export function localDateTime(iso?: string | null): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${localTime(iso)}`
 }
 
+/** Local YYYY-MM-DD HH:MM for full timestamps (e.g., Game Info, Admin sync logs) */
+export function localDateTimeFull(iso?: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (isNaN(+d)) return String(iso)
+  return `${ymd(d)} ${localTime(iso)}`
+}
+
+/** Current device IANA timezone name, falling back dynamically to UTC±HH:MM (never hardcoded) */
+export function localTimeZoneLabel(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (tz) return tz
+  } catch (_) {}
+  const offMin = -new Date().getTimezoneOffset()
+  const sign = offMin >= 0 ? '+' : '-'
+  const abs = Math.abs(offMin)
+  const hh = Math.floor(abs / 60)
+  const mm = abs % 60
+  return mm ? `UTC${sign}${hh}:${String(mm).padStart(2, '0')}` : `UTC${sign}${hh}`
+}
+
+/**
+ * Convert an NBA slate key (ET YYYY-MM-DD) at prime tip-off (19:30 America/New_York, DST-aware)
+ * into an exact Date so it maps cleanly to the user's local calendar date when no game timestamps are loaded.
+ */
+function etPrimeTipoffUtc(etDateStr: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(etDateStr)) return null
+  const [y, m, d] = etDateStr.split('-').map(Number)
+  const wallAsUtc = Date.UTC(y, m - 1, d, 19, 30, 0)
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(wallAsUtc))
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value)
+    const ey = get('year'), em = get('month'), ed = get('day'), eh = get('hour'), emin = get('minute')
+    if (Number.isFinite(ey) && Number.isFinite(em) && Number.isFinite(ed) && Number.isFinite(eh) && Number.isFinite(emin)) {
+      const etAsUtc = Date.UTC(ey, em - 1, ed, eh === 24 ? 0 : eh, emin, 0)
+      const offsetMs = etAsUtc - wallAsUtc
+      return new Date(wallAsUtc - offsetMs)
+    }
+  } catch (_) {}
+  // Fallback when Intl timeZone is unavailable: approximate US DST (2nd Sun Mar - 1st Sun Nov = EDT -4, else EST -5)
+  const isDstApprox = m > 3 && m < 11
+  const offsetHours = isDstApprox ? 4 : 5
+  return new Date(Date.UTC(y, m - 1, d, 19 + offsetHours, 30, 0))
+}
+
+export interface SlateLocalSpan {
+  primary: string
+  min: string
+  max: string
+  spansTwoDays: boolean
+  firstStartTime: string | null
+}
+
+/**
+ * Map a canonical NBA slate key (ET YYYY-MM-DD) to the user's LOCAL calendar date(s).
+ * Prefers actual game start_time timestamps when provided; falls back to DST-aware 19:30 ET conversion.
+ */
+export function slateLocalSpan(
+  etDateStr?: string | null,
+  hint?: string | null | Array<{ start_time?: string | null }>,
+): SlateLocalSpan {
+  const cleanEt = String(etDateStr || '').slice(0, 10)
+  if (Array.isArray(hint) && hint.length > 0) {
+    const counts = new Map<string, number>()
+    let minDay = ''
+    let maxDay = ''
+    let earliestMs = Infinity
+    let firstStartTime: string | null = null
+    let earliestDay = ''
+    for (const g of hint) {
+      const iso = g?.start_time
+      if (!iso) continue
+      const ms = Date.parse(iso)
+      if (!Number.isFinite(ms)) continue
+      const lDay = ymd(new Date(ms))
+      counts.set(lDay, (counts.get(lDay) || 0) + 1)
+      if (!minDay || lDay < minDay) minDay = lDay
+      if (!maxDay || lDay > maxDay) maxDay = lDay
+      if (ms < earliestMs) {
+        earliestMs = ms
+        firstStartTime = iso
+        earliestDay = lDay
+      }
+    }
+    if (counts.size > 0) {
+      let primary = earliestDay || minDay
+      let bestCount = -1
+      for (const [day, cnt] of counts.entries()) {
+        if (cnt > bestCount || (cnt === bestCount && day < primary)) {
+          bestCount = cnt
+          primary = day
+        }
+      }
+      return { primary, min: minDay, max: maxDay, spansTwoDays: minDay !== maxDay, firstStartTime }
+    }
+  } else if (typeof hint === 'string' && hint) {
+    const ms = Date.parse(hint)
+    if (Number.isFinite(ms)) {
+      const lDay = ymd(new Date(ms))
+      return { primary: lDay, min: lDay, max: lDay, spansTwoDays: false, firstStartTime: hint }
+    }
+  }
+
+  const estDate = etPrimeTipoffUtc(cleanEt)
+  if (estDate && !isNaN(+estDate)) {
+    const lDay = ymd(estDate)
+    return { primary: lDay, min: lDay, max: lDay, spansTwoDays: false, firstStartTime: null }
+  }
+  return { primary: cleanEt, min: cleanEt, max: cleanEt, spansTwoDays: false, firstStartTime: null }
+}
+
+/** Primary local calendar date (YYYY-MM-DD) for an NBA slate key */
+export function slateLocalDate(
+  etDateStr?: string | null,
+  hint?: string | null | Array<{ start_time?: string | null }>,
+): string {
+  return slateLocalSpan(etDateStr, hint).primary
+}
+
+/** Short local M/D (or M/D–M/D when a slate spans two local calendar days) */
+export function slateLocalShort(
+  etDateStr?: string | null,
+  hint?: string | null | Array<{ start_time?: string | null }>,
+): string {
+  const sp = slateLocalSpan(etDateStr, hint)
+  if (!sp.primary) return ''
+  return sp.spansTwoDays ? `${shortMd(sp.min)}–${shortMd(sp.max)}` : shortMd(sp.primary)
+}
+
 /**
  * Displays local tip-off time, automatically prefixing M/D when the local calendar date
- * differs from the reference date (e.g. Tokyo 12/16 09:00 for ET 12/15 game day).
+ * differs from the reference LOCAL date (e.g. a matinee or cross-midnight game).
  */
-export function smartLocalTipoff(iso?: string | null, refDate?: string | null): string {
+export function smartLocalTipoff(iso?: string | null, refLocalDate?: string | null): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (isNaN(+d)) return ''
   const lDay = ymd(d)
-  const cmp = refDate || localToday()
+  const cmp = refLocalDate || localToday()
   return lDay !== cmp ? `${d.getMonth() + 1}/${d.getDate()} ${localTime(iso)}` : localTime(iso)
 }
 

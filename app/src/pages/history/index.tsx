@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { go } from '../../lib/hooks'
+import { slateLocalDate } from '../../lib/fmt'
 import { loadAuthSession, subscribeAuthSession } from '../../lib/supabaseAuth'
 import { openLoginWithIntent, safeBack } from '../../lib/intent'
 import { Loader, Seg } from '../../components/ui'
@@ -203,7 +204,7 @@ export default function HistoryPage() {
                   <View key={r.id} className='kv-r' style={{ cursor: 'pointer' }} onClick={() => openDetail(r)}>
                     <View className='flex1' style={{ minWidth: 0 }}>
                       <View className='row' style={{ gap: '8px' }}>
-                        <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>{r.date}</Text>
+                        <Text className='bold' style={{ color: '#fff', fontSize: '14px' }}>{slateLocalDate(r.date, r.first_tipoff)}</Text>
                         <Text className='dim small ell'>{r.mode === 'solo' ? (zh ? '个人单排' : 'Solo') : r.group_name}</Text>
                       </View>
                       <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>

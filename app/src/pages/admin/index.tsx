@@ -6,6 +6,7 @@ import { loadAuthSession, isSuperAdmin } from '../../lib/supabaseAuth'
 import { api, requestAuth } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
 import { openLoginWithIntent, safeBack } from '../../lib/intent'
+import { localDateTimeFull, localTimeZoneLabel, localToday, slateLocalDate } from '../../lib/fmt'
 import './index.less'
 
 export default function AdminSync() {
@@ -118,7 +119,7 @@ export default function AdminSync() {
           <View>
             <Text className='adm-title'>{zh ? '数据同步监控' : 'Sync Monitor'}</Text>
             <Text className='dim small' style={{ display: 'block', marginTop: '2px' }}>
-              {session?.user?.email} · ET {data?.today_et || '—'}
+              {session?.user?.email} · {localToday()} ({localTimeZoneLabel()})
             </Text>
           </View>
           <View className='row' style={{ gap: '6px' }}>
@@ -160,7 +161,7 @@ export default function AdminSync() {
           ) : (
             upcoming.map((u) => (
               <View key={u.date} className='adm-row'>
-                <Text className='bold'>{u.date} (ET)</Text>
+                <Text className='bold'>{slateLocalDate(u.date, u.first_tipoff)}</Text>
                 <Text className='small'>{u.total} · pre {u.scheduled} · final {u.final}</Text>
               </View>
             ))
@@ -178,7 +179,7 @@ export default function AdminSync() {
                 </Text>
               </View>
               <Text className='dim small' style={{ display: 'block', marginTop: '3px' }}>
-                {r.started_at ? String(r.started_at).slice(0, 19).replace('T', ' ') : '—'}
+                {r.started_at ? localDateTimeFull(r.started_at) : '—'}
               </Text>
               {r.error ? <Text className='err small' style={{ display: 'block', marginTop: '3px' }}>{r.error}</Text> : null}
             </View>
