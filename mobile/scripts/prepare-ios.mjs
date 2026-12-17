@@ -13,7 +13,7 @@ const launchStoryboardPath = path.join(appDir, 'Base.lproj', 'LaunchScreen.story
 const appDelegatePath = path.join(appDir, 'AppDelegate.swift');
 
 const teamId = process.env.APPLE_TEAM_ID || '3T7MJA53W9';
-const marketingVersion = process.env.IOS_MARKETING_VERSION || '2.0.0';
+const marketingVersion = process.env.IOS_MARKETING_VERSION || '1.0.0';
 const buildNumber = process.env.IOS_BUILD_NUMBER || '1';
 
 function run(cmd) {
@@ -350,8 +350,9 @@ pbx = setBuildSetting(pbx, 'DEVELOPMENT_TEAM', teamId);
 pbx = setBuildSetting(pbx, 'CODE_SIGN_STYLE', 'Automatic');
 pbx = setBuildSetting(pbx, 'CODE_SIGN_ENTITLEMENTS', 'App/App.entitlements');
 pbx = setBuildSetting(pbx, 'IPHONEOS_DEPLOYMENT_TARGET', '15.0');
+pbx = setBuildSetting(pbx, 'TARGETED_DEVICE_FAMILY', '1');
 pbx = setBuildSetting(pbx, 'MARKETING_VERSION', marketingVersion);
 pbx = setBuildSetting(pbx, 'CURRENT_PROJECT_VERSION', buildNumber);
 
 fs.writeFileSync(pbxprojPath, pbx, 'utf8');
-console.log(`Patched project.pbxproj (team=${teamId}, ios=15.0, version=${marketingVersion}, build=${buildNumber}).`);
+console.log(`Patched project.pbxproj (team=${teamId}, ios=15.0, device=iPhone, version=${marketingVersion}, build=${buildNumber}).`);

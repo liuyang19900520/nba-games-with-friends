@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       marketing_version:
-        description: 'iOS Marketing Version (e.g. 2.0.0)'
+        description: 'iOS Marketing Version (e.g. 1.0.0)'
         required: false
-        default: '2.0.0'
+        default: '1.0.0'
         type: string
       upload_testflight:
         description: 'Upload signed build to App Store Connect / TestFlight'
@@ -63,7 +63,7 @@ jobs:
         working-directory: mobile
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '2.0.0' }}
+          IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.0.0' }}
           IOS_BUILD_NUMBER: ${{ github.run_number }}
         run: |
           npm ci
@@ -85,7 +85,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
             IPHONEOS_DEPLOYMENT_TARGET=15.0 \
-            MARKETING_VERSION="${{ inputs.marketing_version || '2.0.0' }}" \
+            MARKETING_VERSION="${{ inputs.marketing_version || '1.0.0' }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive
 
@@ -137,6 +137,6 @@ jobs:
           {
             echo "### 🍎 iOS TestFlight Upload Succeeded"
             echo "- **App**: \`MVB&Kings\` (\`com.liuyang19900520.nbagames\`)"
-            echo "- **Version**: \`${{ inputs.marketing_version || '2.0.0' }} (${{ github.run_number }})\`"
+            echo "- **Version**: \`${{ inputs.marketing_version || '1.0.0' }} (${{ github.run_number }})\`"
             echo "- **Commit**: \`${GITHUB_SHA::7}\`"
           } >> "$GITHUB_STEP_SUMMARY"

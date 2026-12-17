@@ -32,7 +32,7 @@ on:
           - cloud
           - request
       version:
-        description: 'Version number for upload (optional, defaults to 2.0.<run_number>)'
+        description: 'Version number for upload (optional, defaults to 1.0.<run_number>)'
         required: false
         default: ''
         type: string
@@ -78,7 +78,7 @@ jobs:
           COMMIT_MSG="$(git log -1 --pretty=%s | tr '\r\n' ' ')"
 
           if [ -z "$VERSION" ]; then
-            VERSION="2.0.${{ github.run_number }}"
+            VERSION="1.0.${{ github.run_number }}"
           fi
           if [ -z "$DESC" ]; then
             DESC="[develop@${SHORT_SHA}] ${COMMIT_MSG}"

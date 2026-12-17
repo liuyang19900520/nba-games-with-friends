@@ -202,7 +202,7 @@ export default function SettingsPage() {
           </View>
           <View className='kv-r'>
             <Text>{zh ? '版本与数据来源' : 'Version & Data'}</Text>
-            <Text className='dim small'>MVB&Kings v2 · {t('about')}</Text>
+            <Text className='dim small'>MVB&Kings v1.0.0 · {t('about')}</Text>
           </View>
           <View className='kv-r' style={{ cursor: 'pointer' }} onClick={handleClearCache}>
             <Text>{zh ? '清除数据缓存' : 'Clear Data Cache'}</Text>

@@ -10,7 +10,7 @@
 //   WECHAT_PRIVATE_KEY      Raw PEM content of private.<appid>.key
 //     (or WECHAT_PRIVATE_KEY_PATH pointing to the downloaded key file)
 // Optional env vars:
-//   WECHAT_VERSION          Upload version (default: 2.0.<short-timestamp>)
+//   WECHAT_VERSION          Upload version (default: 1.0.<short-timestamp>)
 //   WECHAT_DESC             Upload / preview description
 //   WECHAT_ROBOT            CI robot number 1-30 (default: 1)
 //   WECHAT_CLOUD_ENV        CloudBase env ID (required for action=cloud)
@@ -99,7 +99,7 @@ async function main() {
   }
   const robot = Number(process.env.WECHAT_ROBOT || 1)
   const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(2, 12)
-  const version = (process.env.WECHAT_VERSION || `2.0.${stamp}`).trim()
+  const version = (process.env.WECHAT_VERSION || `1.0.${stamp}`).trim()
   const desc = (process.env.WECHAT_DESC || `CI ${action} ${stamp}`).trim().replace(/\s+/g, ' ').slice(0, 120)
 
   const appendSummary = (lines) => {
