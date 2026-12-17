@@ -8,11 +8,11 @@ import Taro from '@tarojs/taro'
 import { clearAuthIfTokenMatches, ensureFreshAuthSession, refreshAuthSession } from './supabaseAuth'
 import { ensureWeappCloudInit } from './weappCloud'
 
-const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
+const BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nbagames.liuyang19900520.com')).replace(/\/$/, '')
 const MODE = process.env.TARO_APP_API_MODE || 'request'
 const mem = new Map<string, { t: number; v: any }>()
 /** where /mock and /img live: same origin for H5, the deployed H5 site for the mini program */
-export const STATIC_BASE = (process.env.TARO_APP_STATIC_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
+export const STATIC_BASE = (process.env.TARO_APP_STATIC_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nbagames.liuyang19900520.com')).replace(/\/$/, '')
 export const asset = (u?: string | null) => {
   if (!u) return ''
   if (!u.startsWith('/')) return u

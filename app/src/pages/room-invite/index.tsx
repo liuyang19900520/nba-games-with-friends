@@ -64,7 +64,8 @@ export default function RoomInvitePage() {
 
   const copyShareLink = () => {
     if (!g?.invite_code) return
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://nba-v2.vercel.app'
+    const rawOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = rawOrigin.startsWith('http://') || rawOrigin.startsWith('https://') ? rawOrigin : 'https://nbagames.liuyang19900520.com'
     const link = `${origin}/#/pages/room-join/index?code=${encodeURIComponent(g.invite_code)}`
     const txt = zh ? `来「${g.name}」和我比拼今日 NBA 每日 5 人！房间码：#${g.invite_code}\n${link}` : `Join "${g.name}" (#${g.invite_code}): ${link}`
     Taro.setClipboardData({ data: txt })

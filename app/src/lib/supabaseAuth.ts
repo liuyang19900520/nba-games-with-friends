@@ -4,7 +4,7 @@ import { ensureWeappCloudInit } from './weappCloud'
 const SUPABASE_URL = process.env.TARO_APP_SUPABASE_URL || 'https://mskiqxypbmgcgxhziqjh.supabase.co'
 const SUPABASE_ANON_KEY = process.env.TARO_APP_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1za2lxeHlwYm1nY2d4aHppcWpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNzc0OTUsImV4cCI6MjExMTg1MzQ5NX0.Tm6VedgutFpZ3JKmQJgyaYZpLfMTjNN54Rx50c4PRiY'
 const API_MODE = process.env.TARO_APP_API_MODE || 'request'
-const API_BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nba-v2.vercel.app')).replace(/\/$/, '')
+const API_BASE = (process.env.TARO_APP_API_BASE || (process.env.TARO_ENV === 'h5' ? '' : 'https://nbagames.liuyang19900520.com')).replace(/\/$/, '')
 const SESSION_KEY = 'supabase:session:v1'
 export const IS_WEAPP = process.env.TARO_ENV === 'weapp'
 const isH5 = () => Taro.getEnv() === Taro.ENV_TYPE.WEB && typeof window !== 'undefined'
@@ -451,7 +451,7 @@ export async function signInWithApple(): Promise<{ session?: AuthSession; error?
     const { rawNonce, hashedNonce } = await createAppleNoncePair()
     const res = await plugin.authorize({
       clientId: 'com.liuyang19900520.nbagames',
-      redirectURI: 'https://nba-v2.vercel.app',
+      redirectURI: 'https://nbagames.liuyang19900520.com',
       scopes: 'email name',
       ...(hashedNonce ? { nonce: hashedNonce } : {}),
     })

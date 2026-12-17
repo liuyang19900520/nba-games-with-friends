@@ -52,8 +52,8 @@ jobs:
       - name: Install & build H5 bundle for iOS
         working-directory: app
         env:
-          TARO_APP_API_BASE: https://nba-v2.vercel.app
-          TARO_APP_STATIC_BASE: https://nba-v2.vercel.app
+          TARO_APP_API_BASE: https://nbagames.liuyang19900520.com
+          TARO_APP_STATIC_BASE: https://nbagames.liuyang19900520.com
         run: |
           npm ci
           npm run typecheck

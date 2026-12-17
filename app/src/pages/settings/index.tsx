@@ -192,11 +192,11 @@ export default function SettingsPage() {
           {zh ? '关于与隐私' : 'About & Privacy'}
         </Text>
         <View className='card kv' style={{ marginBottom: '18px' }}>
-          <View className='kv-r' style={{ cursor: 'pointer' }} onClick={() => openExternal('https://nba-v2.vercel.app/privacy.html', '隐私政策')}>
+          <View className='kv-r' style={{ cursor: 'pointer' }} onClick={() => openExternal('https://nbagames.liuyang19900520.com/privacy.html', '隐私政策')}>
             <Text>{zh ? '隐私政策' : 'Privacy Policy'}</Text>
             <Text className='blue small'>›</Text>
           </View>
-          <View className='kv-r' style={{ cursor: 'pointer' }} onClick={() => openExternal('https://nba-v2.vercel.app/support.html', '技术支持')}>
+          <View className='kv-r' style={{ cursor: 'pointer' }} onClick={() => openExternal('https://nbagames.liuyang19900520.com/support.html', '技术支持')}>
             <Text>{zh ? '技术支持' : 'Support'}</Text>
             <Text className='blue small'>›</Text>
           </View>
