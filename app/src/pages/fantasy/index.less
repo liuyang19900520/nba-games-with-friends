@@ -1,5 +1,13 @@
 @import '../../theme.less';
-.fantasy-page { padding: 16px 14px 96px; }
+.fantasy-page {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: calc(14px + env(safe-area-inset-left, 0px));
+  padding-right: calc(14px + env(safe-area-inset-right, 0px));
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}
+.fantasy-page .sub-nav {
+  margin: 0 -14px 12px;
+}
 .f-head { padding: 3px 2px 16px; }
 .f-title { display: block; color: @text; font-size: 20px; font-weight: 700; line-height: 1.35; }
 .f-sub { display: block; color: @dim; font-size: 12px; line-height: 1.5; margin-top: 5px; }

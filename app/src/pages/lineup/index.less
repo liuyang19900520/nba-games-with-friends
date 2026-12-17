@@ -1,7 +1,10 @@
 @import '../../theme.less';
 
 .d5-page {
-  padding: 12px 16px calc(92px + env(safe-area-inset-bottom, 0px));
+  padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  padding-left: calc(16px + env(safe-area-inset-left, 0px));
+  padding-right: calc(16px + env(safe-area-inset-right, 0px));
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Fixed 2-Row Top Bar (Room + Room Detail | Game Day + Status) */

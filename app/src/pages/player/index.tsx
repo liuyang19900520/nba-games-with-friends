@@ -206,7 +206,7 @@ export default function PlayerPage() {
   const inj = p?.injury
 
   return (
-    <View className='page' style={{ paddingBottom: fromPicker ? '86px' : '24px' }}>
+    <View className='page' style={{ paddingBottom: fromPicker ? 'calc(96px + env(safe-area-inset-bottom, 0px))' : 'calc(24px + env(safe-area-inset-bottom, 0px))' }}>
       <View className='sub-nav'>
         <View className='sub-back' onClick={() => safeBack(fromPicker ? '/pages/picker/index' : '/pages/standings/index')}>
           <Text>‹ {fromPicker ? (zh ? '返回选人' : 'Picker') : (zh ? '返回' : 'Back')}</Text>
@@ -359,7 +359,7 @@ export default function PlayerPage() {
 
       {/* Picker-Origin Sticky Action Bar */}
       {fromPicker && pickerEval && (
-        <View style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 40, background: 'rgba(9,13,22,0.96)', borderTop: '1px solid rgba(255,255,255,0.1)', padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))' }}>
+        <View style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 40, background: '#090D16', borderTop: '1px solid rgba(255,255,255,0.1)', padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))' }}>
           <View
             className={'btn lg ' + (pickerEval.ok ? 'primary' : 'ghost disabled')}
             style={{ width: '100%' }}

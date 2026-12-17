@@ -182,6 +182,9 @@ if (!infoPlist.includes('UIUserInterfaceStyle')) {
 if (!infoPlist.includes('UIStatusBarStyle')) {
   extraPlistEntries.push('\t<key>UIStatusBarStyle</key>\n\t<string>UIStatusBarStyleLightContent</string>');
 }
+if (!infoPlist.includes('UIRequiresFullScreen')) {
+  extraPlistEntries.push('\t<key>UIRequiresFullScreen</key>\n\t<true/>');
+}
 if (!infoPlist.includes('UIApplicationSceneManifest')) {
   extraPlistEntries.push(`\t<key>UIApplicationSceneManifest</key>
 \t<dict>
@@ -213,7 +216,7 @@ infoPlist = infoPlist.replace(
   '<key>UISupportedInterfaceOrientations</key>\n\t<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t</array>',
 );
 fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
-console.log('Patched Info.plist (UIApplicationSceneManifest, Dark UIUserInterfaceStyle, LightContent status bar, Portrait iPhone, DisplayName).');
+console.log('Patched Info.plist (UIApplicationSceneManifest, UIRequiresFullScreen, Dark UIUserInterfaceStyle, LightContent status bar, Portrait iPhone, DisplayName).');
 
 // 3. Patch LaunchScreen.storyboard: replace white systemBackgroundColor with #152137 matching splash.png
 if (fs.existsSync(launchStoryboardPath)) {
@@ -231,7 +234,7 @@ if (fs.existsSync(launchStoryboardPath)) {
 }
 
 // 4. Write UIScene-compliant AppDelegate.swift + SceneDelegate (required by iOS 27 SDK / Xcode 27)
-//    Also paints UIWindow & CAPBridgeViewController root view #090D16 to guarantee zero white borders.
+//    Also paints UIWindow & CAPBridgeViewController root view #090D16 and enforces full-screen bounds.
 if (fs.existsSync(appDelegatePath)) {
   const sceneAppDelegateSwift = `import UIKit
 import Capacitor
@@ -260,6 +263,31 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
+class FullScreenBridgeViewController: CAPBridgeViewController {
+    override var edgesForExtendedLayout: UIRectEdge {
+        get { return .all }
+        set { super.edgesForExtendedLayout = .all }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let darkBg = UIColor(red: 0.0352941176, green: 0.0509803922, blue: 0.0862745098, alpha: 1.0)
+        view.backgroundColor = darkBg
+        webView?.isOpaque = true
+        webView?.backgroundColor = darkBg
+        webView?.scrollView.backgroundColor = darkBg
+        webView?.scrollView.contentInsetAdjustmentBehavior = .never
+        webView?.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let wv = webView, wv.frame != view.bounds {
+            wv.frame = view.bounds
+        }
+    }
+}
+
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var window: UIWindow?
@@ -269,9 +297,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let darkBg = UIColor(red: 0.0352941176, green: 0.0509803922, blue: 0.0862745098, alpha: 1.0)
         let window = UIWindow(windowScene: windowScene)
+        window.frame = windowScene.coordinateSpace.bounds
         window.backgroundColor = darkBg
 
-        let bridgeVC = CAPBridgeViewController()
+        let bridgeVC = FullScreenBridgeViewController()
+        bridgeVC.view.frame = window.bounds
+        bridgeVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         bridgeVC.view.backgroundColor = darkBg
         window.rootViewController = bridgeVC
         window.makeKeyAndVisible()
